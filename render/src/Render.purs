@@ -25,7 +25,6 @@ import Graphics.Canvas (Context2D, TextAlign(..), TextBaseline(..), arc, beginPa
 import Partial.Unsafe as UnsafePartial
 import Player (Player)
 import Player as Player
-import PolygonMerge (merge)
 
 type DrawSettings =
   { hReflection :: Boolean
@@ -268,23 +267,28 @@ withDepths surroundings' =
         )
         0
         containers
-      containers' = if List.length (NonEmptyList.tail surrounding.chain) > 2 then (depth /\ surrounding) : containers else containers
+      -- Only chains can contain something, triangles have no positions inside.
+      containers' = case NonEmptyList.tail surrounding.chain of
+        _ : _ : _ : _ -> (depth /\ surrounding) : containers
+        _ -> containers
     in
       containers' /\ ((depth /\ surrounding) : acc)
 
--- | Merged surroundings by nesting levels, from the deepest one: outer polygons
--- | together with holes, which have the opposite orientation. They might
--- | overlap, so they should be filled with the nonzero rule.
-mergedSurroundings :: Set.Set Pos -> Boolean -> Boolean -> NonEmptyList Field -> List (List Chain)
-mergedSurroundings surrounded' fullFill innerSurroundings fields =
+-- | Surroundings grouped by nesting level and player in drawing order, from
+-- | the deepest level, so that inner surroundings are under outer ones.
+-- | Polygons of a group touch or overlap, so every group should be filled as
+-- | a single path with the nonzero rule: then shared edges leave no
+-- | antialiasing gaps and overlapping areas are filled only once.
+surroundingLayers :: Set.Set Pos -> Boolean -> Boolean -> NonEmptyList Field -> List (Player /\ List Chain)
+surroundingLayers surrounded' fullFill innerSurroundings fields =
   let
     surroundings' = withDepths $ surroundings surrounded' fullFill innerSurroundings fields
     maxDepth = foldl (\d (d' /\ _) -> max d d') 0 surroundings'
+    layer depth player = player /\ mapMaybe (\(d /\ s) -> if d == depth && s.player == player then Just s.chain else Nothing) surroundings'
   in
-    map
-      (\depth -> merge $ mapMaybe (\(d /\ { chain }) -> if d == depth then Just chain else Nothing) surroundings')
-      $ List.reverse
-      $ List.range 0 maxDepth
+    List.filter (not <<< List.null <<< Tuple.snd) do
+      depth <- List.reverse $ List.range 0 maxDepth
+      layer depth <$> Player.Red : Player.Black : Nil
 
 -- | A bar of the extended filling connecting a point with its east (`HBar`)
 -- | or south (`VBar`) neighbour.
@@ -320,8 +324,8 @@ extendedFillBars { fullFill, extendedFill, innerSurroundings } surrounded' field
         | otherwise = acc
   | otherwise = Nil
 
--- | Offsets of the polygon edge between two adjacent positions, so that the
--- | filling covers the points on the edge.
+-- | Offsets of the edge of a surrounding between two adjacent positions, so
+-- | that the filling covers the points on the edge.
 polygonShift :: Number -> Pos -> Pos -> (Number /\ Number) /\ (Number /\ Number)
 polygonShift r pos nextPos =
   let
@@ -330,19 +334,19 @@ polygonShift r pos nextPos =
     rs = r / sqrt 2.0
   in
     case dx, dy of
-      -1, -1 -> (0.0 /\ -r) /\ (-r /\ 0.0)
-      0, -1 -> (-rs /\ 0.0) /\ (-rs /\ 0.0)
-      1, -1 -> (0.0 /\ r) /\ (-r /\ 0.0)
-      1, 0 -> (0.0 /\ rs) /\ (0.0 /\ rs)
-      1, 1 -> (0.0 /\ r) /\ (r /\ 0.0)
-      0, 1 -> (rs /\ 0.0) /\ (rs /\ 0.0)
-      (-1), 1 -> (r /\ 0.0) /\ (0.0 /\ -r)
-      (-1), 0 -> (0.0 /\ -rs) /\ (0.0 /\ -rs)
+      -1, -1 -> (r /\ 0.0) /\ (0.0 /\ r)
+      0, -1 -> (rs /\ 0.0) /\ (rs /\ 0.0)
+      1, -1 -> (0.0 /\ -r) /\ (r /\ 0.0)
+      1, 0 -> (0.0 /\ -rs) /\ (0.0 /\ -rs)
+      1, 1 -> (-r /\ 0.0) /\ (0.0 /\ -r)
+      0, 1 -> (-rs /\ 0.0) /\ (-rs /\ 0.0)
+      (-1), 1 -> (-r /\ 0.0) /\ (0.0 /\ r)
+      (-1), 0 -> (0.0 /\ rs) /\ (0.0 /\ rs)
       -- Not adjacent: can happen only for a broken polygon, leave it as is.
       _, _ -> (0.0 /\ 0.0) /\ (0.0 /\ 0.0)
 
 -- | Draws the field. The canvas area is expected to be cleared by the caller.
-draw :: DrawSettings -> List (List Chain) -> List Bar -> Number -> Number -> NonEmptyList Field -> Context2D -> Effect Unit
+draw :: DrawSettings -> List (Player /\ List Chain) -> List Bar -> Number -> Number -> NonEmptyList Field -> Context2D -> Effect Unit
 draw
   drawSettings@
   { hReflection
@@ -460,14 +464,10 @@ draw
           uncurry (moveTo context) start
           traverse_ (uncurry (lineTo context)) rest
           closePath context
-      surroundingPlayer surrounding = if Field.isPlayer headField (NonEmptyList.head surrounding) Player.Red then Player.Red else Player.Black
-    -- A single path per player and nesting level, from the deepest one: with
-    -- the nonzero fill rule holes are cut out and overlapping polygons are
-    -- filled only once.
-    for_ surroundings' \level -> for_ players \player -> do
+    for_ surroundings' \(player /\ chains) -> do
       setFillStyle context $ color player
       beginPath context
-      for_ level \surrounding -> when (surroundingPlayer surrounding == player) $ tracePolygon surrounding
+      for_ chains tracePolygon
       fill context
 
 -- | Draws the point that would be put at `pos`. The canvas area is expected

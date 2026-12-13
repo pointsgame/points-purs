@@ -31,7 +31,7 @@ import Halogen.HTML.Events as HE
 import Halogen.HTML.Properties as HP
 import Halogen.Hooks as Hooks
 import Halogen.Query.Event as HQE
-import Render (DrawSettings, draw, drawPointer, extendedFillBars, layout, mergedSurroundings, surrounded)
+import Render (DrawSettings, draw, drawPointer, extendedFillBars, layout, surroundingLayers, surrounded)
 import Unsafe.Coerce (unsafeCoerce)
 import Web.DOM.Element (clientHeight, clientWidth)
 import Web.DOM.Node (parentElement)
@@ -174,7 +174,7 @@ fieldComponent =
         , fullFill: input.drawSettings.fullFill
         , innerSurroundings: input.drawSettings.innerSurroundings
         } $ flip Hooks.useMemo \_ ->
-        mergedSurroundings (Map.keys surrounded') input.drawSettings.fullFill input.drawSettings.innerSurroundings input.fields
+        surroundingLayers (Map.keys surrounded') input.drawSettings.fullFill input.drawSettings.innerSurroundings input.fields
 
     bars <-
       Hooks.captures
