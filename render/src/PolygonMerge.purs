@@ -1,58 +1,26 @@
-module PolygonMerge (merge, connectHoles) where
+module PolygonMerge (merge) where
 
 import Prelude
 
 import Data.Foldable (foldl)
-import Data.List (List(..), concatMap, filter, null, partition, zip, (:))
+import Data.FoldableWithIndex (foldlWithIndex)
+import Data.List (List(..), concatMap, delete, null, zip, (:))
 import Data.List.NonEmpty as NonEmptyList
 import Data.Map (Map)
 import Data.Map as Map
 import Data.Maybe (Maybe(..))
-import Data.Set (Set)
-import Data.Set as Set
-import Data.Tuple (Tuple(..), fst)
-import Field (Chain, Pos, isPosInsideChain, square, w)
+import Data.Tuple (Tuple(..))
+import Field (Chain, Pos)
 
 type Edge = Tuple Pos Pos
-
--- | Connect hole polygons to their containing (real) polygons.
--- | Polygons must be ordered clockwise, and holes counter-clockwise.
-connectHoles :: List Chain -> List (Tuple Chain (List Chain))
-connectHoles polygons =
-  let
-    { yes: realPolygons, no: holes } = partition (\p -> square p < 0) polygons
-  in
-    if null holes then
-      map (\p -> Tuple p Nil) realPolygons
-    else
-      let
-        polygonSets = map Set.fromFoldable realPolygons
-        boundarySet = Set.unions polygonSets
-
-        findBoundaryPos :: Pos -> Pos
-        findBoundaryPos pos = if Set.member pos boundarySet then pos else findBoundaryPos $ w pos
-
-        holesWithBoundaryPos = map (\hole -> Tuple hole $ findBoundaryPos $ NonEmptyList.head hole) holes
-      in
-        map
-          ( \(Tuple polygon polygonSet) ->
-              Tuple polygon
-                $ map fst
-                $ filter
-                    ( \(Tuple hole boundaryPos) ->
-                        let
-                          holePos = NonEmptyList.head hole
-                        in
-                          Set.member boundaryPos polygonSet && (Set.member holePos polygonSet || isPosInsideChain holePos polygon)
-                    )
-                    holesWithBoundaryPos
-          ) $ zip realPolygons polygonSets
 
 -- | Merges polygons that share a common border.
 -- | Polygons must be ordered counter-clockwise.
 -- | Preserves ordering based on the input list.
 -- | The result polygons are ordered clockwise,
 -- | and holes are ordered counter-clockwise.
+-- | The winding number of every point is preserved, so overlapping
+-- | polygons are allowed when the result is filled with the nonzero rule.
 merge :: List Chain -> List Chain
 merge polygons = reconstruct originalVertices adjMap Nil
   where
@@ -60,21 +28,25 @@ merge polygons = reconstruct originalVertices adjMap Nil
   allEdges :: List Edge
   allEdges = concatMap polyToEdges polygons
 
-  -- Identify boundary edges using XOR logic.
-  boundarySet :: Set Edge
-  boundarySet = foldl toggleEdge Set.empty allEdges
+  -- Identify boundary edges with their multiplicities.
+  boundaryEdges :: Map Edge Int
+  boundaryEdges = foldl toggleEdge Map.empty allEdges
 
   -- Build an adjacency map (Pos -> List Pos).
   -- We use a list of targets because a single vertex might connect to multiple
-  -- other vertices if two polygons touch at a corner.
+  -- other vertices if two polygons touch at a corner, and the same target might
+  -- be listed several times if polygons overlap.
   adjMap :: Map Pos (List Pos)
-  adjMap = foldl insertEdge Map.empty boundarySet
+  adjMap = foldlWithIndex insertEdge Map.empty boundaryEdges
 
-  insertEdge :: Map Pos (List Pos) -> Edge -> Map Pos (List Pos)
-  insertEdge m (Tuple u v) =
+  insertEdge :: Edge -> Map Pos (List Pos) -> Int -> Map Pos (List Pos)
+  insertEdge (Tuple u v) m count =
     case Map.lookup u m of
-      Nothing -> Map.insert u (v : Nil) m
-      Just vs -> Map.insert u (vs <> v : Nil) m
+      Nothing -> Map.insert u (replicate count v) m
+      Just vs -> Map.insert u (vs <> replicate count v) m
+
+  replicate :: Int -> Pos -> List Pos
+  replicate count v = if count <= 0 then Nil else v : replicate (count - 1) v
 
   -- We keep a list of all original vertices to determine the order of output polygons.
   originalVertices :: List Pos
@@ -85,11 +57,13 @@ polyToEdges :: Chain -> List Edge
 polyToEdges polygon = zip (NonEmptyList.toList polygon) (NonEmptyList.tail polygon <> (NonEmptyList.head polygon : Nil))
 
 -- | The XOR logic for edges.
--- | If the reverse edge exists, remove it (internal border). Otherwise insert.
-toggleEdge :: Set Edge -> Edge -> Set Edge
-toggleEdge s (Tuple u v) =
-  if Set.member (Tuple v u) s then Set.delete (Tuple v u) s
-  else Set.insert (Tuple u v) s
+-- | If the reverse edge exists, remove one of them (internal border).
+-- | Otherwise insert, counting duplicates of overlapping polygons.
+toggleEdge :: Map Edge Int -> Edge -> Map Edge Int
+toggleEdge m (Tuple u v) =
+  case Map.lookup (Tuple v u) m of
+    Just count -> if count > 1 then Map.insert (Tuple v u) (count - 1) m else Map.delete (Tuple v u) m
+    Nothing -> Map.insertWith (+) (Tuple u v) 1 m
 
 -- | Reconstructs polygons from the adjacency map.
 reconstruct :: List Pos -> Map Pos (List Pos) -> List Chain -> List Chain
@@ -127,8 +101,10 @@ tracePoly start firstNext initialMap = go start firstNext initialMap Nil
             -- Dead end. Return what we have.
             { poly: NonEmptyList.cons nextTarget newAcc, newMap: newMap }
 
+  -- Removes a single occurrence, as the same edge might be listed several times.
   removeTarget :: Pos -> List Pos -> Maybe (List Pos)
   removeTarget t ts =
-    case filter (_ /= t) ts of
-      Nil -> Nothing
-      remaining -> Just remaining
+    let
+      remaining = delete t ts
+    in
+      if null remaining then Nothing else Just remaining

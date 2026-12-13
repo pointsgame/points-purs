@@ -26,7 +26,9 @@ foreign import terminate :: AIWorker -> Effect Unit
 type Coords = { x :: Int, y :: Int }
 
 data Request
-  = Init { width :: Int, height :: Int }
+  -- | Start a new game. `komiX2` is the komi multiplied by 2 from Red's
+  -- | perspective, so positive values favor Red.
+  = Init { width :: Int, height :: Int, komiX2 :: Int }
   | PutPoint Coords Player.Player
   | Undo
   -- | Request the best moves for a player within a time limit in milliseconds.
@@ -47,6 +49,7 @@ encodeRequest (Init size) = stringify
   $ "command" := "Init"
       ~> "width" := size.width
       ~> "height" := size.height
+      ~> "komi_x_2" := size.komiX2
       ~> jsonEmptyObject
 encodeRequest (PutPoint coords player) = stringify
   $ "command" := "PutPoint"

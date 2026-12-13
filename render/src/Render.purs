@@ -3,6 +3,7 @@ module Render where
 import Prelude
 
 import Data.Foldable (foldl, foldr, for_, traverse_)
+import Data.FoldableWithIndex (foldrWithIndex)
 import Data.FunctorWithIndex (mapWithIndex)
 import Data.Int (floor, toNumber)
 import Data.List (List(..), mapMaybe, (:))
@@ -24,7 +25,7 @@ import Graphics.Canvas (Context2D, TextAlign(..), TextBaseline(..), arc, beginPa
 import Partial.Unsafe as UnsafePartial
 import Player (Player)
 import Player as Player
-import PolygonMerge (connectHoles, merge)
+import PolygonMerge (merge)
 
 type DrawSettings =
   { hReflection :: Boolean
@@ -164,6 +165,8 @@ layout
 
 -- | Surrounded positions, mapped to the index of the field in the history
 -- | (oldest first) where they were surrounded for the first time.
+-- | Points of the surrounding player are not surrounded by their own chains,
+-- | so that they keep connecting with the surrounded area around them.
 surrounded :: NonEmptyList Field -> Map.Map Pos Int
 surrounded fields =
   Map.unions
@@ -174,9 +177,18 @@ surrounded fields =
   insideChains field = Set.unions $ mapMaybe (insideChain field) $ Field.lastSurroundChains field
   insideChain field chain =
     List.head (NonEmptyList.tail chain) <#> \nextPos ->
-      Field.getInsideChain field (UnsafePartial.unsafePartial $ Field.getInnerPos (NonEmptyList.head chain) nextPos) chain
+      Set.filter (\pos -> not $ Field.isPlayer field pos $ Field.lastSurroundPlayer field)
+        $ Field.getInsideChain field (UnsafePartial.unsafePartial $ Field.getInnerPos (NonEmptyList.head chain) nextPos) chain
 
-surroundings :: Set.Set Pos -> Boolean -> Boolean -> NonEmptyList Field -> List Chain
+-- | A surrounding chain or a triangle filling the space between points.
+type Surrounding =
+  { -- | Index of the field in the history where it was made, 0 for the newest.
+    age :: Int
+  , player :: Player
+  , chain :: Chain
+  }
+
+surroundings :: Set.Set Pos -> Boolean -> Boolean -> NonEmptyList Field -> List Surrounding
 surroundings surrounded' fullFill innerSurroundings fields =
   let
     excluded =
@@ -195,11 +207,11 @@ surroundings surrounded' fullFill innerSurroundings fields =
         : Nil
     -- Triangles filling the space between the point and its neighbours,
     -- prepended to the accumulator.
-    addTriangles field pos player acc = foldr
+    addTriangles age field pos player acc = foldr
       ( \(a /\ d /\ b) acc' ->
           let
             owns dir = Field.isOwner field (dir pos) player
-            triangle dir1 dir2 = NonEmptyList.cons' pos $ dir1 pos : dir2 pos : Nil
+            triangle dir1 dir2 = { age, player, chain: NonEmptyList.cons' pos $ dir1 pos : dir2 pos : Nil }
             consIf cond dir1 dir2 rest = if cond then triangle dir1 dir2 : rest else rest
           in
             if owns a && owns b then
@@ -211,9 +223,9 @@ surroundings surrounded' fullFill innerSurroundings fields =
       quadrants
     fills =
       if fullFill then
-        foldr
-          ( \(field /\ lastMove) acc -> case lastMove of
-              Just (pos /\ player) | included pos -> addTriangles field pos player acc
+        foldrWithIndex
+          ( \age (field /\ lastMove) acc -> case lastMove of
+              Just (pos /\ player) | included pos -> addTriangles age field pos player acc
               _ -> acc
           )
           Nil
@@ -222,16 +234,57 @@ surroundings surrounded' fullFill innerSurroundings fields =
         Nil
   in
     -- Built with `foldr` so that every chain is consed onto the result only once.
-    foldr
-      ( \field acc ->
-          foldr (\chain acc' -> if included (NonEmptyList.head chain) then chain : acc' else acc') acc
+    foldrWithIndex
+      ( \age field acc ->
+          foldr
+            ( \chain acc' ->
+                if included (NonEmptyList.head chain) then { age, player: Field.lastSurroundPlayer field, chain } : acc'
+                else acc'
+            )
+            acc
             $ Field.lastSurroundChains field
       )
       fills
       $ NonEmptyList.toList fields
 
-mergedSurroundings :: Set.Set Pos -> Boolean -> Boolean -> NonEmptyList Field -> List (Chain /\ List Chain)
-mergedSurroundings surrounded' fullFill innerSurroundings fields = connectHoles $ merge $ surroundings surrounded' fullFill innerSurroundings fields
+-- | Nesting depth of every surrounding: the number of times players alternate
+-- | in surroundings around it. Surroundings of different players either don't
+-- | overlap or are nested, and the outer one is never older, so drawing them
+-- | from the deepest level keeps inner surroundings under outer ones, while
+-- | surroundings of the same player at one level can be filled together.
+withDepths :: List Surrounding -> List (Int /\ Surrounding)
+withDepths surroundings' =
+  -- A surrounding has a larger area than everything inside it, so containers
+  -- are processed first.
+  Tuple.snd $ foldl addDepth (Nil /\ Nil) $ List.sortBy (\a b -> compare (area b) (area a)) surroundings'
+  where
+  area { chain } = let s = Field.square chain in if s < 0 then negate s else s
+  addDepth (containers /\ acc) surrounding =
+    let
+      depth = foldl
+        ( \d (d' /\ outer) ->
+            if outer.player /= surrounding.player && outer.age <= surrounding.age && Field.isPosInsideChain (NonEmptyList.head surrounding.chain) outer.chain then max d (d' + 1)
+            else d
+        )
+        0
+        containers
+      containers' = if List.length (NonEmptyList.tail surrounding.chain) > 2 then (depth /\ surrounding) : containers else containers
+    in
+      containers' /\ ((depth /\ surrounding) : acc)
+
+-- | Merged surroundings by nesting levels, from the deepest one: outer polygons
+-- | together with holes, which have the opposite orientation. They might
+-- | overlap, so they should be filled with the nonzero rule.
+mergedSurroundings :: Set.Set Pos -> Boolean -> Boolean -> NonEmptyList Field -> List (List Chain)
+mergedSurroundings surrounded' fullFill innerSurroundings fields =
+  let
+    surroundings' = withDepths $ surroundings surrounded' fullFill innerSurroundings fields
+    maxDepth = foldl (\d (d' /\ _) -> max d d') 0 surroundings'
+  in
+    map
+      (\depth -> merge $ mapMaybe (\(d /\ { chain }) -> if d == depth then Just chain else Nothing) surroundings')
+      $ List.reverse
+      $ List.range 0 maxDepth
 
 -- | A bar of the extended filling connecting a point with its east (`HBar`)
 -- | or south (`VBar`) neighbour.
@@ -289,7 +342,7 @@ polygonShift r pos nextPos =
       _, _ -> (0.0 /\ 0.0) /\ (0.0 /\ 0.0)
 
 -- | Draws the field. The canvas area is expected to be cleared by the caller.
-draw :: DrawSettings -> List (Chain /\ List Chain) -> List Bar -> Number -> Number -> NonEmptyList Field -> Context2D -> Effect Unit
+draw :: DrawSettings -> List (List Chain) -> List Bar -> Number -> Number -> NonEmptyList Field -> Context2D -> Effect Unit
 draw
   drawSettings@
   { hReflection
@@ -407,11 +460,14 @@ draw
           uncurry (moveTo context) start
           traverse_ (uncurry (lineTo context)) rest
           closePath context
-    for_ surroundings' \(Tuple surrounding holes) -> do
-      setFillStyle context $ color $ if Field.isPlayer headField (NonEmptyList.head surrounding) Player.Red then Player.Red else Player.Black
+      surroundingPlayer surrounding = if Field.isPlayer headField (NonEmptyList.head surrounding) Player.Red then Player.Red else Player.Black
+    -- A single path per player and nesting level, from the deepest one: with
+    -- the nonzero fill rule holes are cut out and overlapping polygons are
+    -- filled only once.
+    for_ surroundings' \level -> for_ players \player -> do
+      setFillStyle context $ color player
       beginPath context
-      tracePolygon surrounding
-      for_ holes tracePolygon
+      for_ level \surrounding -> when (surroundingPlayer surrounding == player) $ tracePolygon surrounding
       fill context
 
 -- | Draws the point that would be put at `pos`. The canvas area is expected

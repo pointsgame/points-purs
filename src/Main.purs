@@ -1009,9 +1009,14 @@ appComponent =
 
     let
       -- Replays the whole field into the AI worker from scratch.
+      -- The AI plays with half a point of komi for whoever moves second.
       replayAIWorker worker field = liftEffect do
-        AIWorker.post worker $ AIWorker.Init { width: Field.width field, height: Field.height field }
-        for_ (Array.reverse $ Array.fromFoldable $ Field.moves field) \(Tuple (Tuple x y) player) ->
+        let
+          moves = Array.reverse $ Array.fromFoldable $ Field.moves field
+          firstPlayer = Maybe.maybe (Field.nextPlayer field) (\(Tuple _ player) -> player) $ Array.head moves
+          komiX2 = if firstPlayer == Player.Red then -1 else 1
+        AIWorker.post worker $ AIWorker.Init { width: Field.width field, height: Field.height field, komiX2 }
+        for_ moves \(Tuple (Tuple x y) player) ->
           AIWorker.post worker $ AIWorker.PutPoint { x, y } player
 
       -- Returns the AI worker, creating it and syncing its state with the
