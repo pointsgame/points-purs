@@ -44,14 +44,27 @@ moves QuadrupleCross = quadrupleCross
 
 -- | Picks a random offset for a pattern of the given size placed on a field of
 -- | the given size. The offset deviates from the center by at most a sixth of
--- | the field size, symmetrically.
+-- | the field size, symmetrically, and is drawn leaning to the center, see
+-- | `triangular`.
 offset :: Int -> Int -> Effect Int
 offset fieldSize size =
   let
     free = max 0 (fieldSize - size)
     deviation = fieldSize / 6
   in
-    randomInt (max 0 (free / 2 - deviation)) (min free (free / 2 + free `mod` 2 + deviation))
+    triangular (max 0 (free / 2 - deviation)) (min free (free / 2 + free `mod` 2 + deviation))
+
+-- | Picks a value between the inclusive bounds with a triangular distribution:
+-- | the weight of a value falls linearly with its distance from the middle, and
+-- | the values at the ends weigh 1. When there is no single middle value the
+-- | two values closest to it weigh the same.
+triangular :: Int -> Int -> Effect Int
+triangular lo hi = do
+  let n = hi - lo + 1
+  -- The sum of two uniform values has a triangular distribution.
+  a <- randomInt 0 ((n - 1) / 2)
+  b <- randomInt 0 (n / 2)
+  pure $ lo + a + b
 
 -- | Shifts the pattern's points by the offset and interleaves the players'
 -- | points.
