@@ -1,0 +1,530 @@
+module AppComponent
+  ( Input
+  , Query(..)
+  , appComponent
+  ) where
+
+import Prelude
+
+import BoardColors (defaultDarkColors, withColors)
+import Clocks as Clocks
+import CreateGameComponent as CreateGame
+import Data.DateTime.Instant as Instant
+import Data.Foldable (for_)
+import Data.List.NonEmpty (NonEmptyList)
+import Data.List.NonEmpty as NonEmptyList
+import Data.Map as Map
+import Data.Maybe (Maybe(..), isJust, isNothing, maybe)
+import Data.Newtype (unwrap, wrap)
+import Data.Tuple (Tuple(..))
+import Data.Tuple.Nested ((/\))
+import DrawSettingsComponent as DrawSettings
+import Effect (Effect)
+import Effect.Aff.Class (class MonadAff)
+import Effect.Class (liftEffect)
+import Effect.Class.Console as Console
+import Effect.Now as Now
+import Field (Field)
+import Field as Field
+import FieldComponent (Output(..), fieldComponent)
+import GameHeader (gameHeader)
+import Halogen as H
+import Halogen.HTML as HH
+import Halogen.HTML.Events as HE
+import Halogen.HTML.Properties as HP
+import Halogen.Hooks as Hooks
+import Halogen.Subscription as HS
+import Html (cls)
+import LocalGame (LocalGame, PersistentLocalGame)
+import LocalGame as LocalGame
+import MenuComponent as Menu
+import Message as Message
+import OnlineGame (OnlineGame)
+import OnlineGame as OnlineGame
+import Opening as Opening
+import Player (Player)
+import ProfileComponent (Availability(..))
+import ProfileComponent as Profile
+import Render (defaultDrawSettings)
+import Route (Route)
+import Route as Route
+import Sgf as Sgf
+import SidePanelComponent as SidePanel
+import Type.Proxy (Proxy(..))
+import UseAI (useAI)
+import UseConfirmation (useConfirmation)
+import UseDarkTheme (useDarkTheme)
+import UsePersistentState as UsePersistentState
+import Web.Event.Event as Event
+import Web.Event.EventTarget as EET
+import Web.HTML as HTML
+import Web.HTML.Location as Location
+import Web.HTML.Window as Window
+import Web.Storage.Storage (removeItem, setItem)
+import Web.UIEvent.KeyboardEvent as KeyboardEvent
+
+foreign import setCookie :: String -> Effect Unit
+foreign import saveFile :: String -> String -> Effect Unit
+foreign import playMoveSound :: Effect Unit
+
+data Query a
+  = ReceiveMessage Message.Response a
+  | Disconnected a
+  | OpenRoute Route a
+
+type Input =
+  { playerId :: Maybe Message.PlayerId
+  , players :: Message.Players
+  , openGames :: Message.OpenGames
+  , games :: Message.Games
+  , watchingGameId :: Maybe Message.GameId
+  }
+
+-- | What is shown in the main area.
+data Screen
+  = HomeScreen
+  | OnlineGameScreen OnlineGame
+  | LocalGameScreen LocalGame
+  | DrawSettingsScreen
+  | ProfileScreen Availability
+
+screenFields :: Screen -> Maybe (NonEmptyList Field)
+screenFields = case _ of
+  OnlineGameScreen game -> Just game.fields
+  LocalGameScreen game -> Just game.fields
+  _ -> Nothing
+
+-- | Changes the online game with the given id if it's shown.
+modifyOnlineGame :: Message.GameId -> (OnlineGame -> OnlineGame) -> Screen -> Screen
+modifyOnlineGame gameId f = case _ of
+  OnlineGameScreen game | game.gameId == gameId -> OnlineGameScreen $ f game
+  other -> other
+
+drawSettingsKey :: String
+drawSettingsKey = "draw-settings"
+
+darkColorsKey :: String
+darkColorsKey = "dark-colors"
+
+localGameKey :: String
+localGameKey = "local-game"
+
+_menu :: Proxy "menu"
+_menu = Proxy
+
+_sidePanel :: Proxy "sidePanel"
+_sidePanel = Proxy
+
+_field :: Proxy "field"
+_field = Proxy
+
+_createGame :: Proxy "createGame"
+_createGame = Proxy
+
+_drawSettings :: Proxy "drawSettings"
+_drawSettings = Proxy
+
+_profile :: Proxy "profile"
+_profile = Proxy
+
+appComponent :: forall m. MonadAff m => H.Component Query Input Message.Request m
+appComponent =
+  Hooks.component \{ queryToken, outputToken } input -> Hooks.do
+    activePlayerId /\ activePlayerIdId <- Hooks.useState input.playerId
+    openGames /\ openGamesId <- Hooks.useState input.openGames
+    games /\ gamesId <- Hooks.useState input.games
+    players /\ playersId <- Hooks.useState input.players
+    watchingGameId /\ watchingGameIdId <- Hooks.useState input.watchingGameId
+    savedDrawSettings /\ drawSettingsId <- UsePersistentState.usePersistentState drawSettingsKey defaultDrawSettings
+    darkColors /\ darkColorsId <- UsePersistentState.usePersistentState darkColorsKey defaultDarkColors
+    dark <- useDarkTheme
+    savedLocalGame /\ savedLocalGameId <- UsePersistentState.usePersistentState localGameKey (Nothing :: Maybe PersistentLocalGame)
+    screen /\ screenId <- Hooks.useState HomeScreen
+    connected /\ connectedId <- Hooks.useState true
+    -- The game where resigning is waiting for a confirmation.
+    resignation <- useConfirmation
+
+    let
+      -- Shows the local game and saves it so it can be restored later.
+      putLocalGame game = do
+        Hooks.put screenId $ LocalGameScreen game
+        UsePersistentState.put localGameKey savedLocalGameId $ Just $ LocalGame.toPersistent game
+
+      -- Changes the local game if it's shown and the change is possible.
+      -- Returns the new position.
+      updateLocalGame change = do
+        now <- liftEffect Now.now
+        currentScreen <- Hooks.get screenId
+        case currentScreen of
+          LocalGameScreen game | Just newGame <- change now game -> do
+            putLocalGame newGame
+            pure $ Just $ NonEmptyList.head newGame.fields
+          _ -> pure Nothing
+
+      playLocalGame pos = do
+        newField <- updateLocalGame $ LocalGame.play pos
+        when (isJust newField) $ liftEffect playMoveSound
+        pure newField
+
+    ai <- useAI playLocalGame
+
+    let
+      -- Everything sent without a connection would be lost, and before the init
+      -- message the server's view of our subscriptions is unknown.
+      send request = do
+        isConnected <- Hooks.get connectedId
+        when isConnected $ Hooks.raise outputToken request
+
+      -- Unsubscribing from a game that isn't watched is an error, so it's
+      -- forgotten at the same time.
+      unsubscribe = do
+        oldGameId <- Hooks.get watchingGameIdId
+        Hooks.put watchingGameIdId Nothing
+        for_ oldGameId $ send <<< Message.UnsubscribeRequest
+
+      open route = do
+        unsubscribe
+        case route of
+          Route.Home -> Hooks.put screenId HomeScreen
+          -- The game is shown when the server sends it.
+          Route.Game gameId -> do
+            Hooks.put watchingGameIdId $ Just gameId
+            send $ Message.SubscribeRequest gameId
+          Route.LocalGame -> do
+            saved <- Hooks.get savedLocalGameId
+            now <- liftEffect Now.now
+            case saved >>= LocalGame.fromPersistent now of
+              Just game -> do
+                Hooks.put screenId $ LocalGameScreen game
+                ai.resume $ NonEmptyList.head game.fields
+              Nothing -> Hooks.put screenId HomeScreen
+          Route.DrawSettings -> Hooks.put screenId DrawSettingsScreen
+          Route.Profile -> Hooks.put screenId $ ProfileScreen AvailabilityInit
+
+      navigate route = do
+        open route
+        liftEffect $ Route.push route
+
+      startLocalGame config = do
+        unsubscribe
+        openingMoves <- liftEffect $ Opening.moves config.opening config.size.width config.size.height
+        now <- liftEffect Now.now
+        let game = LocalGame.start now config openingMoves
+        putLocalGame game
+        ai.start $ NonEmptyList.head game.fields
+        liftEffect $ Route.push Route.LocalGame
+
+      saveSgf = do
+        currentScreen <- Hooks.get screenId
+        for_ (screenFields currentScreen) $ liftEffect <<< saveFile "game.sgf" <<< Sgf.fieldsToSgf
+
+      removeLocalGame = do
+        UsePersistentState.put localGameKey savedLocalGameId (Nothing :: Maybe PersistentLocalGame)
+        ai.stop
+        currentScreen <- Hooks.get screenId
+        case currentScreen of
+          LocalGameScreen _ -> navigate Route.Home
+          _ -> pure unit
+
+    Hooks.useLifecycleEffect do
+      let
+        -- Runs an action that changes the position unless the AI is thinking.
+        unlessThinking action = do
+          thinking <- ai.isThinking
+          unless thinking action
+      subscriptionId <- Hooks.subscribe $ HS.makeEmitter \push -> do
+        target <- Window.toEventTarget <$> HTML.window
+        listener <- EET.eventListener \event ->
+          for_ (KeyboardEvent.fromEvent event) \ke -> case KeyboardEvent.key ke of
+            "ArrowLeft" -> push $ unlessThinking $ updateLocalGame LocalGame.undo >>= \newField -> for_ newField ai.pointUndone
+            "ArrowRight" -> push $ unlessThinking $ updateLocalGame LocalGame.redo >>= \newField -> for_ newField ai.pointPut
+            "s" | KeyboardEvent.ctrlKey ke -> do
+              Event.preventDefault event
+              push saveSgf
+            _ -> pure unit
+        EET.addEventListener (wrap "keydown") listener false target
+        pure $ EET.removeEventListener (wrap "keydown") listener false target
+      pure $ Just $ Hooks.unsubscribe subscriptionId
+
+    let
+      handleMessage = case _ of
+        Message.InitResponse playerIdInput playersInput openGamesInput gamesInput -> do
+          Hooks.put connectedId true
+          Hooks.put activePlayerIdId playerIdInput
+          Hooks.put openGamesId openGamesInput
+          Hooks.put gamesId gamesInput
+          Hooks.put playersId playersInput
+          for_ watchingGameId \gameId ->
+            if Map.member gameId gamesInput then
+              send $ Message.SubscribeRequest gameId
+            else case screen of
+              OnlineGameScreen game | game.gameId == gameId && isNothing game.result -> do
+                -- The game ended while we were disconnected, so ask for
+                -- its result. If the server doesn't know the game it
+                -- closes the connection, and the reset screen keeps us
+                -- from asking again and again.
+                Hooks.put screenId HomeScreen
+                send $ Message.SubscribeRequest gameId
+              _ -> Hooks.put watchingGameIdId Nothing
+        Message.GameInitResponse gameId game moves _ drawOffer timeLeft result ->
+          if Just gameId == watchingGameId then do
+            -- The time by our clock, since the server's one might differ.
+            now <- liftEffect Now.now
+            Hooks.put screenId $ OnlineGameScreen $ OnlineGame.fromServer now gameId game moves drawOffer timeLeft result
+            liftEffect $ Route.push $ Route.Game gameId
+          else
+            liftEffect $ Console.warn $ "Unexpected init game id " <> gameId
+        Message.AuthUrlResponse url authCookie -> liftEffect $ do
+          window <- HTML.window
+          storage <- Window.localStorage window
+          setItem "kropki_auth" authCookie storage
+          location <- Window.location window
+          Location.assign url location
+        Message.AuthResponse playerId cookie -> do
+          Hooks.put activePlayerIdId $ Just playerId
+          liftEffect do
+            setCookie cookie
+            storage <- Window.localStorage =<< HTML.window
+            removeItem "kropki_auth" storage
+        Message.PlayerJoinedResponse playerId player ->
+          Hooks.modify_ playersId $ Map.insert playerId player
+        Message.PlayerLeftResponse playerId ->
+          Hooks.modify_ playersId $ Map.delete playerId
+        Message.CreateResponse gameId openGame ->
+          Hooks.modify_ openGamesId $ Map.insert gameId openGame
+        Message.CloseResponse gameId ->
+          Hooks.modify_ openGamesId $ Map.delete gameId
+        Message.StartResponse gameId game -> do
+          Hooks.modify_ openGamesId $ Map.delete gameId
+          Hooks.modify_ gamesId $ Map.insert gameId game
+          when (activePlayerId == Just game.redPlayerId || activePlayerId == Just game.blackPlayerId) $ open $ Route.Game gameId
+        Message.PutPointResponse gameId { coordinate: { x, y }, player } _ timeLeft ->
+          case screen of
+            OnlineGameScreen game | game.gameId == gameId -> do
+              liftEffect playMoveSound
+              now <- liftEffect Now.now
+              Hooks.put screenId $ OnlineGameScreen game
+                { puttingTime = now
+                , timeLeft = Clocks.fromMillis timeLeft
+                , drawOffer = Nothing
+                , fields = OnlineGame.putPoint (Tuple x y) (unwrap player) game.fields
+                }
+            _ ->
+              liftEffect $ Console.warn $ "Wrong game to put point"
+        Message.DrawResponse gameId color offer ->
+          Hooks.modify_ screenId $ modifyOnlineGame gameId _ { drawOffer = if offer then Just color else Nothing }
+        Message.GameResultResponse gameId timeLeft result -> do
+          Hooks.modify_ gamesId $ Map.delete gameId
+          case screen of
+            OnlineGameScreen game | game.gameId == gameId -> do
+              resignation.cancel
+            _ -> pure unit
+          Hooks.modify_ screenId $ modifyOnlineGame gameId _ { result = Just result, timeLeft = Clocks.fromMillis timeLeft }
+        Message.NicknameChangedResponse playerId player -> do
+          let
+            rename :: forall r. { redPlayerId :: Message.PlayerId, blackPlayerId :: Message.PlayerId, redPlayer :: Message.Player, blackPlayer :: Message.Player | r } -> { redPlayerId :: Message.PlayerId, blackPlayerId :: Message.PlayerId, redPlayer :: Message.Player, blackPlayer :: Message.Player | r }
+            rename game = game
+              { redPlayer = if game.redPlayerId == playerId then player else game.redPlayer
+              , blackPlayer = if game.blackPlayerId == playerId then player else game.blackPlayer
+              }
+          Hooks.modify_ playersId $ Map.insert playerId player
+          Hooks.modify_ gamesId $ map rename
+          Hooks.modify_ openGamesId $ map \openGame -> if openGame.playerId == playerId then openGame { player = player } else openGame
+          Hooks.modify_ screenId $ case _ of
+            OnlineGameScreen game -> OnlineGameScreen $ rename game
+            other -> other
+        Message.NicknameAvailableResponse nickname available ->
+          Hooks.modify_ screenId $ case _ of
+            ProfileScreen (AvailabilityChecking nickname') | nickname == nickname' ->
+              ProfileScreen $ (if available then AvailabilityAvailable else AvailabilityTaken) nickname
+            other -> other
+        Message.RatingsUpdatedResponse _ redPlayerId redPlayer blackPlayerId blackPlayer -> do
+          -- The players might be offline already.
+          Hooks.modify_ playersId
+            $ Map.update (const $ Just redPlayer) redPlayerId
+                <<< Map.update (const $ Just blackPlayer) blackPlayerId
+
+    Hooks.useQuery queryToken case _ of
+      OpenRoute route a -> open route $> Just a
+      Disconnected a -> Hooks.put connectedId false $> Just a
+      ReceiveMessage response a -> handleMessage response $> Just a
+
+    let
+      activePlayer = activePlayerId >>= flip Map.lookup players
+
+      drawSettings = if dark then withColors darkColors savedDrawSettings else savedDrawSettings
+
+      header = map (HH.fromPlainHTML <<< gameHeader drawSettings) case screen of
+        OnlineGameScreen game ->
+          [ { gameId: game.gameId
+            , redName: Message.displayName game.redPlayer
+            , blackName: Message.displayName game.blackPlayer
+            , puttingTime: game.puttingTime
+            , timeLeft: game.timeLeft
+            , finished: isJust game.result
+            , winner: OnlineGame.winner game
+            , field: NonEmptyList.head game.fields
+            }
+          ]
+        LocalGameScreen game ->
+          [ { gameId: "local"
+            , redName: "Player 1"
+            , blackName: "Player 2"
+            , puttingTime: game.puttingTime
+            , timeLeft: game.timeLeft
+            , finished: false
+            , winner: Nothing
+            , field: NonEmptyList.head game.fields
+            }
+          ]
+        _ -> []
+
+      onlineGameActions :: OnlineGame -> Player -> Array _
+      onlineGameActions game color =
+        let
+          isMyOffer = game.drawOffer == Just (wrap color)
+          isOpponentOffer = isJust game.drawOffer && not isMyOffer
+          drawClass
+            | isMyOffer = " btn-draw-offered"
+            | isOpponentOffer = " btn-draw-opponent"
+            | otherwise = ""
+        in
+          [ HH.button
+              [ cls $ "btn btn-small" <> if resignation.pending == Just game.gameId then " btn-confirm" else ""
+              , HP.type_ HP.ButtonButton
+              , HP.disabled $ not connected
+              , HE.onClick \_ -> resignation.confirm game.gameId $ send $ Message.ResignRequest game.gameId
+              ]
+              [ HH.text "Resign" ]
+          , HH.button
+              [ cls $ "btn btn-small" <> drawClass
+              , HP.type_ HP.ButtonButton
+              , HP.disabled $ not connected
+              , HE.onClick \_ -> do
+                  when isMyOffer $ Hooks.modify_ screenId $ modifyOnlineGame game.gameId _ { drawOffer = Nothing }
+                  send $ Message.DrawRequest game.gameId
+              ]
+              [ HH.text "Draw" ]
+          ]
+
+      gameActions = case screen of
+        OnlineGameScreen game | isNothing game.result ->
+          maybe [] (onlineGameActions game) $ OnlineGame.playerColor activePlayerId game
+        LocalGameScreen game ->
+          [ HH.label
+              [ cls "ai-toggle" ]
+              [ HH.input
+                  [ HP.id "ai-enabled"
+                  , HP.type_ HP.InputCheckbox
+                  , HP.checked ai.enabled
+                  , HE.onChecked \enabled -> ai.setEnabled enabled $ NonEmptyList.head game.fields
+                  ]
+              , HH.text "AI"
+              ]
+          ]
+        _ -> []
+
+      handleMenu = case _ of
+        Menu.SignIn rememberMe -> send $ Message.GetAuthUrlRequest rememberMe
+        Menu.SignInTest name -> send $ Message.AuthTestRequest name
+        Menu.SignOut -> do
+          send Message.SignOutRequest
+          Hooks.put activePlayerIdId Nothing
+          liftEffect $ setCookie "kropki=; Path=/; Expires=Thu, 01 Jan 1970 00:00:01 GMT;"
+        Menu.OpenDrawSettings -> navigate Route.DrawSettings
+        Menu.OpenProfile -> navigate Route.Profile
+        Menu.SaveSgf -> saveSgf
+
+      handleSidePanel = case _ of
+        SidePanel.WatchGame gameId -> when (Just gameId /= watchingGameId) $ open $ Route.Game gameId
+        SidePanel.JoinGame gameId -> send $ Message.JoinRequest gameId
+        SidePanel.ContinueLocalGame -> case screen of
+          LocalGameScreen _ -> pure unit
+          _ -> navigate Route.LocalGame
+        SidePanel.RemoveLocalGame -> removeLocalGame
+
+      board fields pointer onClick =
+        HH.div
+          [ cls "board" ]
+          [ HH.slot _field unit fieldComponent { fields, pointer, drawSettings } \(Click pos) -> when pointer $ onClick pos ]
+
+      content = case screen of
+        OnlineGameScreen game ->
+          board game.fields (connected && OnlineGame.canPlay activePlayerId game) \pos@(Tuple x y) -> do
+            now <- liftEffect Now.now
+            let player = Field.nextPlayer $ NonEmptyList.head game.fields
+            Hooks.put screenId $ OnlineGameScreen game
+              { puttingTime = now
+              , timeLeft = Clocks.spend player (Instant.diff now game.puttingTime) game.timeLeft
+              , fields = OnlineGame.putPoint pos player game.fields
+              }
+            send $ Message.PutPointRequest game.gameId { x, y }
+        LocalGameScreen game ->
+          board game.fields (not ai.thinking) \pos -> do
+            newField <- playLocalGame pos
+            for_ newField \field -> do
+              ai.pointPut field
+              ai.requestMove field
+        DrawSettingsScreen ->
+          HH.slot _drawSettings unit DrawSettings.drawSettingsComponent { drawSettings: savedDrawSettings, darkColors, dark } \(DrawSettings.UpdateSettings settings) -> do
+            UsePersistentState.put drawSettingsKey drawSettingsId settings.drawSettings
+            UsePersistentState.put darkColorsKey darkColorsId settings.darkColors
+            navigate Route.Home
+        ProfileScreen availability -> case activePlayer of
+          Nothing -> HH.text ""
+          Just { nickname: currentNickname } ->
+            HH.slot _profile unit Profile.profileComponent { currentNickname, availability } case _ of
+              Profile.ResetCheck -> Hooks.put screenId $ ProfileScreen AvailabilityInit
+              Profile.CheckNickname nickname -> do
+                Hooks.put screenId $ ProfileScreen $ AvailabilityChecking nickname
+                send $ Message.CheckNicknameRequest nickname
+              Profile.ChangeNickname nickname -> do
+                send $ Message.ChangeNicknameRequest nickname
+                navigate Route.Home
+        HomeScreen ->
+          HH.slot _createGame unit CreateGame.createGameComponent { activePlayerId, openGames } case _ of
+            CreateGame.CreateGame config -> send $ Message.CreateRequest config
+            CreateGame.CreateLocalGame config -> startLocalGame config
+            CreateGame.CloseGame gameId -> send $ Message.CloseRequest gameId
+
+    Hooks.pure $ HH.div
+      [ cls "app-root" ]
+      [ HH.header
+          [ cls "top-bar" ]
+          $
+            [ HH.button
+                [ cls "logo-link"
+                , HP.type_ HP.ButtonButton
+                , HE.onClick $ const $ navigate Route.Home
+                ]
+                [ HH.img [ HP.src "logo.svg", HP.alt "", HP.width 24, HP.height 24 ]
+                , HH.text "Kropki"
+                ]
+            ]
+              <> header
+              <>
+                [ HH.div
+                    [ cls "top-bar-right" ]
+                    $ (if connected then [] else [ HH.span [ cls "reconnecting" ] [ HH.text "Reconnecting…" ] ])
+                        <> gameActions
+                        <> [ HH.slot _menu unit Menu.menuComponent { player: activePlayer, canSave: isJust $ screenFields screen } handleMenu ]
+                ]
+      , HH.div
+          [ cls "main-content" ]
+          [ HH.slot _sidePanel unit SidePanel.sidePanelComponent
+              { activePlayerId
+              , games
+              , openGames
+              , players
+              , localGame: savedLocalGame <#> _.config
+              , shownGameId: case screen of
+                  OnlineGameScreen game -> Just game.gameId
+                  _ -> Nothing
+              , localGameShown: case screen of
+                  LocalGameScreen _ -> true
+                  _ -> false
+              }
+              handleSidePanel
+          , HH.main [ cls "main-area" ] [ content ]
+          ]
+      ]

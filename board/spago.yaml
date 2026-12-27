@@ -23,6 +23,7 @@ package:
     - halogen
     - halogen-css
     - halogen-hooks
+    - halogen-subscriptions
     - web-dom
     - web-events
     - web-html

@@ -9,6 +9,11 @@ export const setCanvasCssSize = canvas => w => h => () => {
   canvas.style.width = w + "px";
   canvas.style.height = h + "px";
 };
+export const observeResize = element => callback => () => {
+  const observer = new ResizeObserver(() => callback());
+  observer.observe(element);
+  return () => observer.disconnect();
+};
 export const wheelOffsetX = event => event.offsetX;
 export const wheelOffsetY = event => event.offsetY;
 // Returns the active touch points relative to the top-left of the event target.

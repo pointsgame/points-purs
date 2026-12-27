@@ -33,6 +33,11 @@ package:
     - halogen-svg-elems
     - random
     - tailrec
+  test:
+    main: Test.LocalGame
+    dependencies:
+      - spec
+      - spec-node
 workspace:
   backend:
     cmd: "purs-backend-es"

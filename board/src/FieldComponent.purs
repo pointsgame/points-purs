@@ -15,6 +15,7 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, maybe)
 import Data.Newtype (wrap)
 import Data.Number (sqrt)
+import Data.Traversable (for)
 import Data.Tuple (Tuple(..))
 import Data.Tuple.Nested ((/\))
 import Effect (Effect)
@@ -30,17 +31,15 @@ import Halogen.HTML.CSS as HCSS
 import Halogen.HTML.Events as HE
 import Halogen.HTML.Properties as HP
 import Halogen.Hooks as Hooks
-import Halogen.Query.Event as HQE
+import Halogen.Subscription as HS
 import Render (DrawSettings, draw, drawPointer, extendedFillBars, layout, surroundingLayers, surrounded)
 import Unsafe.Coerce (unsafeCoerce)
-import Web.DOM.Element (clientHeight, clientWidth)
+import Web.DOM.Element (Element, clientHeight, clientWidth)
 import Web.DOM.Node (parentElement)
-import Web.Event.Event (EventType(..))
 import Web.Event.Event as Event
 import Web.HTML (HTMLCanvasElement)
 import Web.HTML as HTML
 import Web.HTML.HTMLCanvasElement as HTMLCanvasElement
-import Web.HTML.Window as Window
 import Web.TouchEvent.TouchEvent (TouchEvent)
 import Web.TouchEvent.TouchEvent as TouchEvent
 import Web.UIEvent.MouseEvent (MouseEvent)
@@ -54,6 +53,8 @@ foreign import offsetY :: MouseEvent -> Number
 foreign import getContext2DThatWillReadFrequently :: CanvasElement -> Effect Context2D
 foreign import devicePixelRatio :: HTML.Window -> Number
 foreign import setCanvasCssSize :: CanvasElement -> Number -> Number -> Effect Unit
+-- Calls the callback each time the element is resized until the returned effect is run.
+foreign import observeResize :: Element -> Effect Unit -> Effect (Effect Unit)
 foreign import wheelOffsetX :: WheelEvent -> Number
 foreign import wheelOffsetY :: WheelEvent -> Number
 foreign import touchPositions :: TouchEvent -> Effect (Array Point)
@@ -157,14 +158,12 @@ type Input = { fields :: NonEmptyList Field, pointer :: Boolean, drawSettings ::
 
 data Output = Click Pos
 
-data Redraw a = Redraw a
-
 fieldComponent
-  :: forall m
+  :: forall query m
    . MonadAff m
-  => H.Component Redraw Input Output m
+  => H.Component query Input Output m
 fieldComponent =
-  Hooks.component \{ queryToken, outputToken } input -> Hooks.do
+  Hooks.component \{ outputToken } input -> Hooks.do
     surrounded' <- Hooks.captures { field: NonEmptyList.head input.fields } $ flip Hooks.useMemo \_ ->
       surrounded input.fields
 
@@ -200,25 +199,19 @@ fieldComponent =
     -- Whether the current gesture moved enough to be considered a pan/pinch.
     _ /\ movedRef <- Hooks.useRef false
 
-    let
-      setSize = void $ runMaybeT $ (lift <<< Hooks.put sizeId) =<< mapMaybeT liftEffect do
-        canvas <- wrap $ getCanvasElementById "canvas"
-        parent <- wrap $ parentElement $ HTMLCanvasElement.toNode $ toHTMLCanvasElement canvas
-        width <- lift $ clientWidth parent
-        height <- lift $ clientHeight parent
-        pure $ Just { width, height }
-
-    Hooks.useQuery queryToken \(Redraw a) -> setSize $> Just a
-
     Hooks.useLifecycleEffect do
-      setSize
-      window <- liftEffect HTML.window
-      subscriptionId <- Hooks.subscribe do
-        HQE.eventListener
-          (EventType "resize")
-          (Window.toEventTarget window)
-          (Event.target >=> Window.fromEventTarget >>> map (const setSize))
-      pure $ Just $ Hooks.unsubscribe subscriptionId
+      maybeParent <- liftEffect $ runMaybeT do
+        canvas <- wrap $ getCanvasElementById "canvas"
+        wrap $ parentElement $ HTMLCanvasElement.toNode $ toHTMLCanvasElement canvas
+      for maybeParent \parent -> do
+        let
+          setSize = do
+            width <- liftEffect $ clientWidth parent
+            height <- liftEffect $ clientHeight parent
+            Hooks.put sizeId $ Just { width, height }
+        setSize
+        subscriptionId <- Hooks.subscribe $ HS.makeEmitter \push -> observeResize parent $ push setSize
+        pure $ Hooks.unsubscribe subscriptionId
 
     Hooks.captures { size, transform, field: NonEmptyList.head input.fields, drawSettings: input.drawSettings } Hooks.useTickEffect do
       let

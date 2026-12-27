@@ -29,6 +29,7 @@
             "halogen",
             "halogen-css",
             "halogen-hooks",
+            "halogen-subscriptions",
             "integers",
             "lists",
             "maybe",
@@ -112,7 +113,10 @@
           ]
         },
         "test": {
-          "dependencies": []
+          "dependencies": [
+            "spec",
+            "spec-node"
+          ]
         }
       },
       "render": {
