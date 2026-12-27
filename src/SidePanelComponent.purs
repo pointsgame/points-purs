@@ -71,7 +71,7 @@ sidePanelComponent =
               _openGames
               unit
               openGamesComponent
-              (input.activePlayerId /\ input.openGames)
+              { activePlayerId: input.activePlayerId, openGames: input.openGames, players: input.players }
               \gameId -> Hooks.raise outputToken $ JoinGame gameId
           , HH.slot_
               _players
@@ -100,11 +100,11 @@ gamesComponent =
                   ]
                   [ HH.div
                       [ HP.class_ $ wrap rosterNameClass ]
-                      [ HH.text redPlayer.nickname
+                      [ HH.text $ Message.displayName redPlayer
                       , HH.span
                           [ HP.class_ $ wrap vsLabelClass ]
                           [ HH.text "vs" ]
-                      , HH.text blackPlayer.nickname
+                      , HH.text $ Message.displayName blackPlayer
                       ]
                   , HH.div
                       [ HP.class_ $ wrap rosterMetaClass ]
@@ -117,9 +117,19 @@ gamesComponent =
 openGamesComponent
   :: forall query m
    . MonadAff m
-  => H.Component query (Maybe Message.PlayerId /\ Message.OpenGames) Message.GameId m
+  => H.Component
+       query
+       { activePlayerId :: Maybe Message.PlayerId, openGames :: Message.OpenGames, players :: Message.Players }
+       Message.GameId
+       m
 openGamesComponent =
-  Hooks.component \{ outputToken } (activePlayerId /\ openGames) -> Hooks.do
+  Hooks.component \{ outputToken } { activePlayerId, openGames, players } -> Hooks.do
+    let
+      canJoin { playerId, opponentId } = Maybe.isJust activePlayerId
+        && not (elem playerId activePlayerId)
+        && (Maybe.isNothing opponentId || opponentId == activePlayerId)
+      -- Only online players are known.
+      opponentName opponentId = Maybe.maybe "another player" Message.displayName $ Map.lookup opponentId players
     Hooks.pure $ HH.div_
       $
         [ HH.div
@@ -127,18 +137,27 @@ openGamesComponent =
             [ HH.text "Open games" ]
         ] <>
           ( map
-              ( \(Tuple gameId { playerId, player, config }) -> HH.div
+              ( \(Tuple gameId openGame@{ player, config, opponentId }) -> HH.div
                   [ HP.classes
-                      if Maybe.isNothing activePlayerId || elem playerId activePlayerId then
-                        [ wrap rosterItemRowClass ]
-                      else
+                      if canJoin openGame then
                         [ wrap rosterItemRowClass, wrap clickableClass ]
-                  , HE.onClick $ const $ when (Maybe.isJust activePlayerId && map _.playerId (Map.lookup gameId openGames) /= activePlayerId) $
-                      Hooks.raise outputToken gameId
+                      else
+                        [ wrap rosterItemRowClass ]
+                  , HP.title $ Maybe.maybe "" (\id -> "Only " <> opponentName id <> " can join") opponentId
+                  , HE.onClick $ const $ when (canJoin openGame) $ Hooks.raise outputToken gameId
                   ]
                   [ HH.div
                       [ HP.class_ $ wrap rosterNameClass ]
-                      [ HH.text player.nickname ]
+                      $ [ HH.text $ Message.displayName player ]
+                          <> Maybe.maybe []
+                            ( \id ->
+                                [ HH.span
+                                    [ HP.class_ $ wrap vsLabelClass ]
+                                    [ HH.text "for" ]
+                                , HH.text $ opponentName id
+                                ]
+                            )
+                            opponentId
                   , HH.div
                       [ HP.class_ $ wrap rosterMetaClass ]
                       [ HH.fromPlainHTML $ formatConfig config ]
@@ -177,7 +196,7 @@ playersComponent =
           ]
           [ HH.div
               [ HP.class_ $ wrap rosterNameClass ]
-              [ HH.text player.nickname ]
+              [ HH.text $ Message.displayName player ]
           , HH.div
               [ HP.class_ $ wrap rosterMetaClass ]
               [ if isItalic then HH.i_ [ HH.text $ show $ round player.rating ]

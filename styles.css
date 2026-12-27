@@ -289,6 +289,18 @@ body {
   margin-right: 15px;
 }
 
+.btn-primary.btn-ml {
+  margin-left: 15px;
+}
+
+/* Why a game can't be created */
+.form-error:not(:empty) {
+  margin-top: 15px;
+  color: #dc3545;
+  font-size: 0.9rem;
+  text-align: center;
+}
+
 /* Nickname input in profile */
 .input-nickname {
   width: 200px;
@@ -414,6 +426,18 @@ body {
 
 .btn-action:hover {
   background-color: #d0d3d6;
+}
+
+.btn-action:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Shown while there is no connection to the server */
+.reconnecting {
+  color: #dc3545;
+  font-size: 0.85rem;
+  white-space: nowrap;
 }
 
 /* Resign button — first press: orange warning */
@@ -714,7 +738,9 @@ body {
     gap: 8px;
   }
 
-  .btn-primary.btn-mr {
+  .btn-primary.btn-mr,
+  .btn-primary.btn-ml {
     margin-right: 0;
+    margin-left: 0;
   }
 }

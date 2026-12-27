@@ -92,9 +92,14 @@ type Coordinate = { x :: Int, y :: Int }
 
 type Move = { coordinate :: Coordinate, player :: Color }
 
-type Player = { nickname :: String, rating :: Number, deviation :: Number, volatility :: Number }
+type Player = { nickname :: String, rating :: Number, deviation :: Number, volatility :: Number, bot :: Boolean }
 
-type OpenGame = { playerId :: PlayerId, player :: Player, config :: GameConfig }
+-- | The nickname to show, with a mark if it's a bot.
+displayName :: Player -> String
+displayName player = if player.bot then "🤖 " <> player.nickname else player.nickname
+
+-- | Only the player with `opponentId` can join the game if it's set.
+type OpenGame = { playerId :: PlayerId, player :: Player, config :: GameConfig, opponentId :: Maybe PlayerId }
 
 type Game = { redPlayerId :: PlayerId, blackPlayerId :: PlayerId, redPlayer :: Player, blackPlayer :: Player, config :: GameConfig }
 

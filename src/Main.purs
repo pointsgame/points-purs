@@ -8,7 +8,7 @@ import Control.Coroutine as CR
 import Control.Coroutine.Aff (emit)
 import Control.Coroutine.Aff as CRA
 import Control.Monad.Except (runExcept)
-import Control.Monad.Maybe.Trans (MaybeT(..), mapMaybeT, runMaybeT)
+import Control.Monad.Maybe.Trans (runMaybeT)
 import Control.Monad.Trans.Class (lift)
 import Countdown (countdown)
 import DOM.HTML.Indexed.StepValue (StepValue(..))
@@ -26,10 +26,11 @@ import Data.Maybe (Maybe)
 import Data.Maybe as Maybe
 import Data.Newtype (unwrap, wrap)
 import Data.Number as Number
+import Data.Number.Format as NumberFormat
 import Data.Time.Duration (Milliseconds(..))
 import Data.Traversable (traverse)
 import Data.Tuple (Tuple(..))
-import Data.Tuple.Nested ((/\), type (/\))
+import Data.Tuple.Nested ((/\))
 import Effect (Effect)
 import Effect.Aff (Aff)
 import Effect.Aff as Aff
@@ -94,7 +95,11 @@ foreign import setCookie :: String -> Effect Unit
 foreign import saveFile :: String -> String -> Effect Unit
 foreign import playMoveSound :: Effect Unit
 
-wsProducer :: Ref WS.WebSocket -> Effect WS.WebSocket -> CR.Producer Message.Response Aff Unit
+data SocketEvent
+  = SocketMessage Message.Response
+  | SocketClosed
+
+wsProducer :: Ref WS.WebSocket -> Effect WS.WebSocket -> CR.Producer SocketEvent Aff Unit
 wsProducer socketRef socketEffect = CRA.produce \emitter ->
   let
     addListeners = do
@@ -105,9 +110,10 @@ wsProducer socketRef socketEffect = CRA.produce \emitter ->
               (\e -> liftEffect $ Exception.throwException $ Exception.error $ "Invalid response: " <> show e)
               pure
               (parseJson msg >>= decodeJson)
-            emit emitter response
+            emit emitter $ SocketMessage response
       closeListener <- EET.eventListener $ const do
         Console.warn "WebSocket is disconnected"
+        emit emitter SocketClosed
         Aff.launchAff_ do
           Aff.delay (Milliseconds 1000.0)
           liftEffect do
@@ -421,16 +427,66 @@ _createGame = Proxy
 data CreateGameOutput
   = CreateGame Message.GameConfig
   | CreateLocalGame Message.GameConfig
+  | ContinueLocalGame
   | CloseGame Message.GameId
+
+-- | Checks the values from the create game form.
+gameConfig
+  :: { width :: Maybe Int, height :: Maybe Int, minutes :: Maybe Int, seconds :: Maybe Int, increment :: Maybe Int }
+  -> Message.Opening
+  -> Either.Either String Message.GameConfig
+gameConfig input opening = do
+  width <- inRange "Width" 10 50 input.width
+  height <- inRange "Height" 10 50 input.height
+  minutes <- inRange "Minutes" 0 239 input.minutes
+  seconds <- inRange "Seconds" 0 59 input.seconds
+  increment <- inRange "Increment" 0 60 input.increment
+  unless (Opening.fits opening width height)
+    $ Either.Left "This opening needs a board of at least 18x18 with sides differing at most twice"
+  pure { size: { width, height }, time: { total: minutes * 60 + seconds, increment }, opening }
+  where
+  inRange name from to = case _ of
+    Maybe.Just value | value >= from && value <= to -> Either.Right value
+    _ -> Either.Left $ name <> " must be from " <> show from <> " to " <> show to
 
 createGameComponent
   :: forall query m
    . MonadAff m
-  => H.Component query (Maybe Message.PlayerId /\ Message.OpenGames) CreateGameOutput m
+  => H.Component
+       query
+       { activePlayerId :: Maybe Message.PlayerId, openGames :: Message.OpenGames, hasLocalGame :: Boolean }
+       CreateGameOutput
+       m
 createGameComponent =
-  Hooks.component \{ outputToken } (activePlayerId /\ openGames) -> Hooks.do
+  Hooks.component \{ outputToken } { activePlayerId, openGames, hasLocalGame } -> Hooks.do
     opening /\ openingId <- Hooks.useState Message.Cross
+    error /\ errorId <- Hooks.useState (Maybe.Nothing :: Maybe String)
     let
+      readConfig = liftEffect do
+        window <- HTML.window
+        document <- Window.document window
+        let
+          getInput id = do
+            input <- map (_ >>= HTMLInputElement.fromElement) $ getElementById id $ Document.toNonElementParentNode document
+            value <- traverse HTMLInputElement.value input
+            pure $ value >>= Int.fromString
+        width <- getInput "width"
+        height <- getInput "height"
+        minutes <- getInput "minutes"
+        seconds <- getInput "seconds"
+        increment <- getInput "increment"
+        pure $ gameConfig { width, height, minutes, seconds, increment } opening
+
+      submit output = case _ of
+        Either.Left message -> Hooks.put errorId $ Maybe.Just message
+        Either.Right config -> do
+          Hooks.put errorId Maybe.Nothing
+          Hooks.raise outputToken $ output config
+
+      longEnough config
+        | config.time.total < 30 = Either.Left "The total time must be at least 30 seconds"
+        | otherwise = Either.Right config
+
       -- Check if current user has an open game
       existingGame = case activePlayerId of
         Maybe.Just pid -> Array.find (\(Tuple _ { playerId }) -> playerId == pid) (Map.toUnfoldable openGames)
@@ -541,55 +597,24 @@ createGameComponent =
                       [ HP.disabled $ Maybe.isNothing activePlayerId
                       , HP.title $ if Maybe.isNothing activePlayerId then "You must be signed in to create a game" else ""
                       , HP.classes [ wrap btnPrimaryClass, wrap btnMrClass, wrap (if Maybe.isNothing activePlayerId then btnNotAllowedClass else btnPointerClass) ]
-                      , HE.onClick $ const $ do
-                          window <- liftEffect $ HTML.window
-                          document <- liftEffect $ Window.document window
-                          let
-                            document' = Document.toNonElementParentNode document
-                            getInput id = mapMaybeT liftEffect $ do
-                              input <- wrap $ map (_ >>= HTMLInputElement.fromElement) $ getElementById id document'
-                              value <- lift $ HTMLInputElement.value input
-                              MaybeT $ pure $ Int.fromString value
-                          void $ runMaybeT $ do
-                            width <- getInput "width"
-                            height <- getInput "height"
-                            minutes <- getInput "minutes"
-                            seconds <- getInput "seconds"
-                            increment <- getInput "increment"
-                            let totalTime = (minutes * 60) + seconds
-                            lift $ when (totalTime >= 30 && Opening.fits opening width height) $ Hooks.raise outputToken $ CreateGame
-                              { size: { width, height }
-                              , time: { total: totalTime, increment }
-                              , opening
-                              }
+                      , HE.onClick $ const $ readConfig >>= (_ >>= longEnough) >>> submit CreateGame
                       ]
                       [ HH.text "Create game" ]
                   , HH.button
                       [ HP.classes [ wrap btnPrimaryClass, wrap btnPointerClass ]
-                      , HE.onClick $ const $ do
-                          window <- liftEffect $ HTML.window
-                          document <- liftEffect $ Window.document window
-                          let
-                            document' = Document.toNonElementParentNode document
-                            getInput id = mapMaybeT liftEffect $ do
-                              input <- wrap $ map (_ >>= HTMLInputElement.fromElement) $ getElementById id document'
-                              value <- lift $ HTMLInputElement.value input
-                              MaybeT $ pure $ Int.fromString value
-                          void $ runMaybeT $ do
-                            width <- getInput "width"
-                            height <- getInput "height"
-                            minutes <- getInput "minutes"
-                            seconds <- getInput "seconds"
-                            increment <- getInput "increment"
-                            let totalTime = (minutes * 60) + seconds
-                            lift $ when (Opening.fits opening width height) $ Hooks.raise outputToken $ CreateLocalGame
-                              { size: { width, height }
-                              , time: { total: totalTime, increment }
-                              , opening
-                              }
+                      , HE.onClick $ const $ readConfig >>= submit CreateLocalGame
                       ]
                       [ HH.text "Local game" ]
                   ]
+                    <>
+                      if hasLocalGame then
+                        [ HH.button
+                            [ HP.classes [ wrap btnPrimaryClass, wrap btnPointerClass, wrap btnMlClass ]
+                            , HE.onClick $ const $ Hooks.raise outputToken ContinueLocalGame
+                            ]
+                            [ HH.text "Continue local game" ]
+                        ]
+                      else []
                 Maybe.Just (Tuple gameId _) ->
                   [ HH.button
                       [ HP.classes [ wrap btnPrimaryClass, wrap btnPointerClass ]
@@ -597,6 +622,9 @@ createGameComponent =
                       ]
                       [ HH.text "Cancel game" ]
                   ]
+          , HH.div
+              [ HP.class_ $ wrap formErrorClass ]
+              [ HH.text $ Maybe.fromMaybe "" error ]
           ]
       ]
 
@@ -761,7 +789,7 @@ _sidePanel = Proxy
 _field :: Proxy "field"
 _field = Proxy
 
-data AppQuery a = AppQueryMessage Message.Response a | AppQueryHistory AppHistoryState a
+data AppQuery a = AppQueryMessage Message.Response a | AppQueryDisconnected a | AppQueryHistory AppHistoryState a
 
 type AppInput =
   { playerId :: Maybe Message.PlayerId
@@ -832,7 +860,13 @@ putHistoryState state = do
         $ URLSearchParams.fromString url
     newStr = URLSearchParams.toString newSearchParams
     newUrl = currentPath <> if newStr == "" then "" else "?" <> newStr
-  History.pushState (unsafeToForeign state) (History.DocumentTitle "kropki") (History.URL newUrl) history
+    -- A game is shown again after going back to it or reconnecting, and that
+    -- must not add entries.
+    alreadyThere = case state of
+      AppHistoryStateGame gameId -> URLSearchParams.get "game" (URLSearchParams.fromString url) == Maybe.Just gameId
+      _ -> false
+  unless alreadyThere $
+    History.pushState (unsafeToForeign state) (History.DocumentTitle "kropki") (History.URL newUrl) history
 
 type LocalGame =
   { config :: Message.GameConfig
@@ -847,6 +881,8 @@ data AppState
   | AppStateGame
       { gameId :: Message.GameId
       , config :: Message.GameConfig
+      , redPlayerId :: Message.PlayerId
+      , blackPlayerId :: Message.PlayerId
       , redPlayer :: Message.Player
       , blackPlayer :: Message.Player
       , puttingTime :: Instant.Instant
@@ -953,13 +989,17 @@ renderGameHeader
    . String
   -> String
   -> String
+  -> Instant.Instant
   -> { red :: Milliseconds, black :: Milliseconds }
   -> Boolean
   -> Maybe.Maybe Player.Player
   -> NonEmptyList.NonEmptyList Field.Field
   -> Array (HH.HTML w i)
-renderGameHeader gameId redName blackName timeLeft finished winner fields =
+renderGameHeader gameId redName blackName puttingTime timeLeft finished winner fields =
   let
+    -- A running animation keeps its start time when its parameters change, so
+    -- each time the clocks are set they need a new name to start over.
+    clockName = gameId <> "-" <> NumberFormat.toString (unwrap $ Instant.unInstant puttingTime)
     currentField = NonEmptyList.head fields
     nextPlayer = Field.nextPlayer currentField
     redTicking = nextPlayer == Player.Red
@@ -970,7 +1010,7 @@ renderGameHeader gameId redName blackName timeLeft finished winner fields =
       Maybe.Nothing | not finished -> HH.span_ [ HH.text name ]
       _ -> HH.em_ [ HH.text name ]
   in
-    [ HH.fromPlainHTML $ countdown (gameId <> "-red") (not finished && redTicking) timeLeft.red
+    [ HH.fromPlainHTML $ countdown (clockName <> "-red") (not finished && redTicking) timeLeft.red
     , HH.fromPlainHTML $ svgDot "red"
     , HH.div
         [ HP.class_ $ wrap scoreBadgeClass ]
@@ -984,7 +1024,7 @@ renderGameHeader gameId redName blackName timeLeft finished winner fields =
         , nameEl Player.Black blackName
         ]
     , HH.fromPlainHTML $ svgDot "black"
-    , HH.fromPlainHTML $ countdown (gameId <> "-black") (not finished && not redTicking) timeLeft.black
+    , HH.fromPlainHTML $ countdown (clockName <> "-black") (not finished && not redTicking) timeLeft.black
     ]
 
 appComponent
@@ -999,15 +1039,26 @@ appComponent =
     players /\ playersId <- Hooks.useState input.players
     watchingGameId /\ watchingGameIdId <- Hooks.useState input.watchingGameId
     drawSettings /\ drawSettingsId <- UsePersistentState.usePersistentState drawSettingsKey defaultDrawSettings
-    _ /\ localGameId <- UsePersistentState.usePersistentState localGameKey (Maybe.Nothing :: Maybe PersistentLocalGame)
+    savedLocalGame /\ localGameId <- UsePersistentState.usePersistentState localGameKey (Maybe.Nothing :: Maybe PersistentLocalGame)
     state /\ stateId <- Hooks.useState AppStateEmpty
-    resignPending /\ resignPendingId <- Hooks.useState false
+    connected /\ connectedId <- Hooks.useState true
+    -- The game where resigning is waiting for a confirmation.
+    resignPending /\ resignPendingId <- Hooks.useState (Maybe.Nothing :: Maybe Message.GameId)
     _ /\ resignTimerSubRef <- Hooks.useRef (Maybe.Nothing :: Maybe H.SubscriptionId)
     aiEnabled /\ aiEnabledId <- Hooks.useState false
     aiThinking /\ aiThinkingId <- Hooks.useState false
     _ /\ aiWorkerRef <- Hooks.useRef (Maybe.Nothing :: Maybe AIWorker.AIWorker)
+    -- How many analyses the AI worker hasn't answered yet. It answers in order,
+    -- so only the last one is for the current position.
+    _ /\ aiAnalysesRef <- Hooks.useRef 0
 
     let
+      -- Everything sent without a connection would be lost, and before the init
+      -- message the server's view of our subscriptions is unknown.
+      send request = do
+        isConnected <- Hooks.get connectedId
+        when isConnected $ Hooks.raise outputToken request
+
       -- Replays the whole field into the AI worker from scratch.
       -- The AI plays with half a point of komi for whoever moves second.
       replayAIWorker worker field = liftEffect do
@@ -1033,6 +1084,7 @@ appComponent =
                 pure do
                   AIWorker.terminate worker
                   Ref.write Maybe.Nothing aiWorkerRef
+                  Ref.write 0 aiAnalysesRef
             void $ Hooks.subscribe emitter
             maybeWorker' <- liftEffect $ Ref.read aiWorkerRef
             for_ maybeWorker' \worker -> replayAIWorker worker field
@@ -1058,6 +1110,7 @@ appComponent =
         maybeWorker <- ensureAIWorker field
         for_ maybeWorker \worker -> do
           Hooks.put aiThinkingId true
+          liftEffect $ Ref.modify_ (_ + 1) aiAnalysesRef
           liftEffect $ AIWorker.post worker $ AIWorker.Analyze (Field.nextPlayer field) aiThinkingTime
 
       applyAIMove coords = do
@@ -1091,10 +1144,13 @@ appComponent =
         Either.Right (AIWorker.AnalyzeResponse moves) -> do
           -- The position can't change while the AI is thinking since moves are
           -- blocked, so a still-set thinking flag means the response is for
-          -- the current position and the move can be applied as is.
-          thinking <- Hooks.get aiThinkingId
-          Hooks.put aiThinkingId false
-          when thinking $ for_ (Array.head moves) \move -> applyAIMove move.coords
+          -- the current position and the move can be applied as is, unless it
+          -- was started for a previous game and another one is awaited.
+          pending <- liftEffect $ Ref.modify (_ - 1) aiAnalysesRef
+          when (pending == 0) do
+            thinking <- Hooks.get aiThinkingId
+            Hooks.put aiThinkingId false
+            when thinking $ for_ (Array.head moves) \move -> applyAIMove move.coords
         Either.Right _ -> pure unit
         Either.Left err -> do
           Hooks.put aiThinkingId false
@@ -1201,28 +1257,41 @@ appComponent =
 
       handleResignClick gameId = do
         pending <- Hooks.get resignPendingId
-        if pending then do
-          cancelResignTimer
-          Hooks.put resignPendingId false
-          Hooks.raise outputToken $ Message.ResignRequest gameId
+        cancelResignTimer
+        if pending == Maybe.Just gameId then do
+          Hooks.put resignPendingId Maybe.Nothing
+          send $ Message.ResignRequest gameId
         else do
-          Hooks.put resignPendingId true
+          Hooks.put resignPendingId $ Maybe.Just gameId
           let
             emitter = HS.makeEmitter \push -> do
               fiber <- Aff.launchAff do
                 Aff.delay $ Milliseconds 3000.0
                 liftEffect $ push $ do
-                  Hooks.put resignPendingId false
+                  Hooks.put resignPendingId Maybe.Nothing
                   liftEffect $ Ref.write Maybe.Nothing resignTimerSubRef
               pure $ Aff.launchAff_ $ Aff.killFiber (Exception.error "canceled") fiber
           subId <- Hooks.subscribe emitter
           liftEffect $ Ref.write (Maybe.Just subId) resignTimerSubRef
 
-      unsubscribe = Maybe.maybe (pure unit) (\oldGameId -> Hooks.raise outputToken $ Message.UnsubscribeRequest oldGameId) watchingGameId
+      -- Unsubscribing from a game that isn't watched is an error, so it's
+      -- forgotten at the same time.
+      unsubscribe = do
+        oldGameId <- Hooks.get watchingGameIdId
+        Hooks.put watchingGameIdId Maybe.Nothing
+        for_ oldGameId $ send <<< Message.UnsubscribeRequest
       switchToGame gameId = do
         unsubscribe
         Hooks.put watchingGameIdId $ Maybe.Just gameId
-        Hooks.raise outputToken $ Message.SubscribeRequest gameId
+        send $ Message.SubscribeRequest gameId
+      continueLocalGame = do
+        persistent <- Hooks.get localGameId
+        now <- liftEffect Now.now
+        case persistent >>= restoreLocalGame now of
+          Maybe.Just game -> do
+            Hooks.put stateId $ AppStateLocalGame game
+            resetAIWorker $ NonEmptyList.head game.fields
+          Maybe.Nothing -> Hooks.put stateId AppStateEmpty
 
     Hooks.useQuery queryToken case _ of
       AppQueryHistory historyState a -> do
@@ -1233,17 +1302,15 @@ appComponent =
           AppHistoryStateProfile -> unsubscribe *> Hooks.put stateId (AppStateProfile { availability: AvailabilityInit })
           AppHistoryStateLocalGame -> do
             unsubscribe
-            persistent <- Hooks.get localGameId
-            now <- liftEffect Now.now
-            case persistent >>= restoreLocalGame now of
-              Maybe.Just game -> do
-                Hooks.put stateId $ AppStateLocalGame game
-                resetAIWorker $ NonEmptyList.head game.fields
-              Maybe.Nothing -> Hooks.put stateId AppStateEmpty
+            continueLocalGame
+        pure $ Maybe.Just a
+      AppQueryDisconnected a -> do
+        Hooks.put connectedId false
         pure $ Maybe.Just a
       AppQueryMessage response a -> do
         case response of
           Message.InitResponse playerIdInput playersInput openGamesInput gamesInput -> do
+            Hooks.put connectedId true
             Hooks.put activePlayerIdId playerIdInput
             Hooks.put openGamesId openGamesInput
             Hooks.put gamesId gamesInput
@@ -1251,20 +1318,30 @@ appComponent =
             Maybe.maybe (pure unit)
               ( \gameId ->
                   if Map.member gameId gamesInput then
-                    Hooks.raise outputToken $ Message.SubscribeRequest gameId
-                  else
-                    -- Should we switch here if games are persisted?
-                    Hooks.put watchingGameIdId Maybe.Nothing
+                    send $ Message.SubscribeRequest gameId
+                  else case state of
+                    AppStateGame game | game.gameId == gameId && Maybe.isNothing game.result -> do
+                      -- The game ended while we were disconnected, so ask for
+                      -- its result. If the server doesn't know the game it
+                      -- closes the connection, and the reset state keeps us
+                      -- from asking again and again.
+                      Hooks.put stateId AppStateEmpty
+                      send $ Message.SubscribeRequest gameId
+                    _ -> Hooks.put watchingGameIdId Maybe.Nothing
               )
               watchingGameId
-          Message.GameInitResponse gameId game moves initTime drawOffer timeLeft result ->
+          Message.GameInitResponse gameId game moves _ drawOffer timeLeft result ->
             if Maybe.Just gameId == watchingGameId then do
+              -- The time by our clock, since the server's one might differ.
+              now <- liftEffect Now.now
               Hooks.put stateId $ AppStateGame
                 { gameId
                 , config: game.config
+                , redPlayerId: game.redPlayerId
+                , blackPlayerId: game.blackPlayerId
                 , redPlayer: game.redPlayer
                 , blackPlayer: game.blackPlayer
-                , puttingTime: initTime
+                , puttingTime: now
                 , timeLeft: { red: Milliseconds $ Int.toNumber timeLeft.red, black: Milliseconds $ Int.toNumber timeLeft.black }
                 , fields: Array.foldl
                     ( \fields move ->
@@ -1302,12 +1379,13 @@ appComponent =
             Hooks.modify_ openGamesId $ Map.delete gameId
             Hooks.modify_ gamesId $ Map.insert gameId game
             when (activePlayerId == Maybe.Just game.redPlayerId || activePlayerId == Maybe.Just game.blackPlayerId) $ switchToGame gameId
-          Message.PutPointResponse gameId move puttingTime timeLeft ->
+          Message.PutPointResponse gameId move _ timeLeft ->
             case state of
               AppStateGame game | game.gameId == gameId -> do
                 liftEffect playMoveSound
+                now <- liftEffect Now.now
                 Hooks.put stateId $ AppStateGame game
-                  { puttingTime = puttingTime
+                  { puttingTime = now
                   , timeLeft = { red: Milliseconds $ Int.toNumber timeLeft.red, black: Milliseconds $ Int.toNumber timeLeft.black }
                   , drawOffer = Maybe.Nothing
                   , fields = Maybe.maybe game.fields (_ `NonEmptyList.cons` game.fields)
@@ -1325,7 +1403,7 @@ appComponent =
             case state of
               AppStateGame game | game.gameId == gameId -> do
                 cancelResignTimer
-                Hooks.put resignPendingId false
+                Hooks.put resignPendingId Maybe.Nothing
               _ -> pure unit
             Hooks.modify_ stateId $ case _ of
               AppStateGame game | game.gameId == gameId -> AppStateGame game
@@ -1333,8 +1411,19 @@ appComponent =
                 , timeLeft = { red: Milliseconds $ Int.toNumber timeLeft.red, black: Milliseconds $ Int.toNumber timeLeft.black }
                 }
               other -> other
-          Message.NicknameChangedResponse playerId player ->
+          Message.NicknameChangedResponse playerId player -> do
+            let
+              rename :: forall r. { redPlayerId :: Message.PlayerId, blackPlayerId :: Message.PlayerId, redPlayer :: Message.Player, blackPlayer :: Message.Player | r } -> { redPlayerId :: Message.PlayerId, blackPlayerId :: Message.PlayerId, redPlayer :: Message.Player, blackPlayer :: Message.Player | r }
+              rename game = game
+                { redPlayer = if game.redPlayerId == playerId then player else game.redPlayer
+                , blackPlayer = if game.blackPlayerId == playerId then player else game.blackPlayer
+                }
             Hooks.modify_ playersId $ Map.insert playerId player
+            Hooks.modify_ gamesId $ map rename
+            Hooks.modify_ openGamesId $ map \openGame -> if openGame.playerId == playerId then openGame { player = player } else openGame
+            Hooks.modify_ stateId $ case _ of
+              AppStateGame game -> AppStateGame $ rename game
+              other -> other
           Message.NicknameAvailableResponse nickname available ->
             case state of
               AppStateProfile { availability: AvailabilityChecking nickname' } | nickname == nickname' ->
@@ -1342,8 +1431,10 @@ appComponent =
                   { availability: (if available then AvailabilityAvailable else AvailabilityTaken) nickname }
               _ -> pure unit
           Message.RatingsUpdatedResponse _ redPlayerId redPlayer blackPlayerId blackPlayer -> do
-            Hooks.modify_ playersId $ Map.insert redPlayerId redPlayer
-            Hooks.modify_ playersId $ Map.insert blackPlayerId blackPlayer
+            -- The players might be offline already.
+            Hooks.modify_ playersId
+              $ Map.update (const $ Maybe.Just redPlayer) redPlayerId
+                  <<< Map.update (const $ Maybe.Just blackPlayer) blackPlayerId
         pure $ Maybe.Just a
 
     Hooks.pure
@@ -1356,7 +1447,6 @@ appComponent =
                 [ HP.class_ $ wrap logoLinkClass
                 , HE.onClick $ const do
                     unsubscribe
-                    Hooks.put watchingGameIdId Maybe.Nothing
                     Hooks.put stateId AppStateEmpty
                     liftEffect $ putHistoryState AppHistoryStateEmpty
                 ]
@@ -1380,8 +1470,9 @@ appComponent =
                   in
                     renderGameHeader
                       game.gameId
-                      game.redPlayer.nickname
-                      game.blackPlayer.nickname
+                      (Message.displayName game.redPlayer)
+                      (Message.displayName game.blackPlayer)
+                      game.puttingTime
                       game.timeLeft
                       (Maybe.isJust game.result)
                       gameWinner
@@ -1391,6 +1482,7 @@ appComponent =
                     "local"
                     "Player 1"
                     "Player 2"
+                    game.puttingTime
                     game.timeLeft
                     false
                     Maybe.Nothing
@@ -1399,59 +1491,65 @@ appComponent =
             , HH.div
                 [ HP.class_ $ wrap topBarRightClass ]
                 $
-                  ( case state of
-                      AppStateGame game | Maybe.isNothing game.result ->
-                        case Map.lookup game.gameId games of
-                          Maybe.Just gameInfo
-                            | activePlayerId == Maybe.Just gameInfo.redPlayerId || activePlayerId == Maybe.Just gameInfo.blackPlayerId ->
-                                let
-                                  myColor =
-                                    if activePlayerId == Maybe.Just gameInfo.redPlayerId then Message.Color Player.Red
-                                    else Message.Color Player.Black
-                                  isMyOffer = game.drawOffer == Maybe.Just myColor
-                                  isOpponentOffer = Maybe.isJust game.drawOffer && game.drawOffer /= Maybe.Just myColor
-                                  resignClass = btnActionClass <> if resignPending then " " <> btnResignPendingClass else ""
-                                  drawClass = btnActionClass <> if isMyOffer then " " <> btnDrawOfferedClass else if isOpponentOffer then " " <> btnDrawOpponentClass else ""
-                                  handleDrawClick = do
-                                    when isMyOffer $ Hooks.modify_ stateId $ case _ of
-                                      AppStateGame g | g.gameId == game.gameId -> AppStateGame g { drawOffer = Maybe.Nothing }
-                                      other -> other
-                                    Hooks.raise outputToken $ Message.DrawRequest game.gameId
-                                in
-                                  [ HH.button
-                                      [ HP.class_ $ wrap resignClass
-                                      , HE.onClick \_ -> handleResignClick game.gameId
-                                      ]
-                                      [ HH.text "Resign" ]
-                                  , HH.button
-                                      [ HP.class_ $ wrap drawClass
-                                      , HE.onClick \_ -> handleDrawClick
-                                      ]
-                                      [ HH.text "Draw" ]
-                                  ]
-                          _ -> []
-                      AppStateLocalGame game ->
-                        [ HH.div
-                            [ HP.class_ $ wrap aiToggleRowClass ]
-                            [ HH.input
-                                [ HP.id "ai-enabled"
-                                , HP.type_ HP.InputCheckbox
-                                , HP.checked aiEnabled
-                                , HP.class_ $ wrap aiToggleCheckboxClass
-                                , HE.onChecked \enabled -> do
-                                    Hooks.put aiEnabledId enabled
-                                    if enabled then void $ ensureAIWorker $ NonEmptyList.head game.fields
-                                    else Hooks.put aiThinkingId false
-                                ]
-                            , HH.label
-                                [ HP.for "ai-enabled"
-                                , HP.class_ $ wrap aiToggleLabelClass
-                                ]
-                                [ HH.text "AI" ]
-                            ]
-                        ]
-                      _ -> []
+                  ( if connected then []
+                    else [ HH.span [ HP.class_ $ wrap reconnectingClass ] [ HH.text "Reconnecting…" ] ]
                   )
+                    <>
+                      ( case state of
+                          AppStateGame game | Maybe.isNothing game.result ->
+                            case Map.lookup game.gameId games of
+                              Maybe.Just gameInfo
+                                | activePlayerId == Maybe.Just gameInfo.redPlayerId || activePlayerId == Maybe.Just gameInfo.blackPlayerId ->
+                                    let
+                                      myColor =
+                                        if activePlayerId == Maybe.Just gameInfo.redPlayerId then Message.Color Player.Red
+                                        else Message.Color Player.Black
+                                      isMyOffer = game.drawOffer == Maybe.Just myColor
+                                      isOpponentOffer = Maybe.isJust game.drawOffer && game.drawOffer /= Maybe.Just myColor
+                                      resignClass = btnActionClass <> if resignPending == Maybe.Just game.gameId then " " <> btnResignPendingClass else ""
+                                      drawClass = btnActionClass <> if isMyOffer then " " <> btnDrawOfferedClass else if isOpponentOffer then " " <> btnDrawOpponentClass else ""
+                                      handleDrawClick = do
+                                        when isMyOffer $ Hooks.modify_ stateId $ case _ of
+                                          AppStateGame g | g.gameId == game.gameId -> AppStateGame g { drawOffer = Maybe.Nothing }
+                                          other -> other
+                                        send $ Message.DrawRequest game.gameId
+                                    in
+                                      [ HH.button
+                                          [ HP.class_ $ wrap resignClass
+                                          , HP.disabled $ not connected
+                                          , HE.onClick \_ -> handleResignClick game.gameId
+                                          ]
+                                          [ HH.text "Resign" ]
+                                      , HH.button
+                                          [ HP.class_ $ wrap drawClass
+                                          , HP.disabled $ not connected
+                                          , HE.onClick \_ -> handleDrawClick
+                                          ]
+                                          [ HH.text "Draw" ]
+                                      ]
+                              _ -> []
+                          AppStateLocalGame game ->
+                            [ HH.div
+                                [ HP.class_ $ wrap aiToggleRowClass ]
+                                [ HH.input
+                                    [ HP.id "ai-enabled"
+                                    , HP.type_ HP.InputCheckbox
+                                    , HP.checked aiEnabled
+                                    , HP.class_ $ wrap aiToggleCheckboxClass
+                                    , HE.onChecked \enabled -> do
+                                        Hooks.put aiEnabledId enabled
+                                        if enabled then void $ ensureAIWorker $ NonEmptyList.head game.fields
+                                        else Hooks.put aiThinkingId false
+                                    ]
+                                , HH.label
+                                    [ HP.for "ai-enabled"
+                                    , HP.class_ $ wrap aiToggleLabelClass
+                                    ]
+                                    [ HH.text "AI" ]
+                                ]
+                            ]
+                          _ -> []
+                      )
                     <>
                       [ HH.div
                           [ HP.class_ $ wrap menuWrapperClass
@@ -1463,21 +1561,19 @@ appComponent =
                               (activePlayerId >>= (flip Map.lookup players))
                               case _ of
                                 MenuSignIn rememberMe ->
-                                  Hooks.raise outputToken $ Message.GetAuthUrlRequest rememberMe
+                                  send $ Message.GetAuthUrlRequest rememberMe
                                 MenuSignInTest name ->
-                                  Hooks.raise outputToken $ Message.AuthTestRequest name
+                                  send $ Message.AuthTestRequest name
                                 MenuSignOut -> do
-                                  Hooks.raise outputToken Message.SignOutRequest
+                                  send Message.SignOutRequest
                                   Hooks.put activePlayerIdId Maybe.Nothing
                                   liftEffect $ setCookie "kropki=; Path=/; Expires=Thu, 01 Jan 1970 00:00:01 GMT;"
                                 MenuDrawSettings -> do
                                   unsubscribe
-                                  Hooks.put watchingGameIdId Maybe.Nothing
                                   Hooks.put stateId AppStateDrawSettings
                                   liftEffect $ putHistoryState AppHistoryStateDrawSettings
                                 MenuProfile -> do
                                   unsubscribe
-                                  Hooks.put watchingGameIdId Maybe.Nothing
                                   Hooks.put stateId $ AppStateProfile { availability: AvailabilityInit }
                                   liftEffect $ putHistoryState AppHistoryStateProfile
                                 MenuSaveSgf -> do
@@ -1501,7 +1597,7 @@ appComponent =
                 { activePlayerId, games, openGames, players }
                 case _ of
                   SidePanelComponent.WatchGame gameId -> when (Maybe.Just gameId /= watchingGameId) $ switchToGame gameId
-                  SidePanelComponent.JoinGame gameId -> Hooks.raise outputToken $ Message.JoinRequest gameId
+                  SidePanelComponent.JoinGame gameId -> send $ Message.JoinRequest gameId
             , HH.div
                 [ HP.class_ $ wrap gameAreaClass ]
                 [ case state of
@@ -1509,7 +1605,7 @@ appComponent =
                       let
                         game' = Map.lookup game.gameId games
                         nextPlayer = Field.nextPlayer $ NonEmptyList.head game.fields
-                        pointer = Maybe.isNothing game.result && Maybe.isJust activePlayerId &&
+                        pointer = connected && Maybe.isNothing game.result && Maybe.isJust activePlayerId &&
                           ( map _.redPlayerId game' == activePlayerId && nextPlayer == Player.Red ||
                               map _.blackPlayerId game' == activePlayerId && nextPlayer == Player.Black
                           )
@@ -1534,7 +1630,7 @@ appComponent =
                                   $ Field.putPoint (Tuple x y) nextPlayer
                                   $ NonEmptyList.head game.fields
                               }
-                            Hooks.raise outputToken $ Message.PutPointRequest game.gameId { x, y }
+                            send $ Message.PutPointRequest game.gameId { x, y }
                     AppStateLocalGame game ->
                       let
                         nextPlayer = Field.nextPlayer $ NonEmptyList.head game.fields
@@ -1591,9 +1687,9 @@ appComponent =
                                   Hooks.put stateId $ AppStateProfile { availability: AvailabilityInit }
                                 else do
                                   Hooks.put stateId $ AppStateProfile { availability: AvailabilityChecking nickname }
-                                  Hooks.raise outputToken $ Message.CheckNicknameRequest nickname
+                                  send $ Message.CheckNicknameRequest nickname
                               ChangeNickname nickname -> do
-                                Hooks.raise outputToken $ Message.ChangeNicknameRequest nickname
+                                send $ Message.ChangeNicknameRequest nickname
                                 Hooks.put stateId AppStateEmpty
                                 liftEffect $ putHistoryState AppHistoryStateEmpty
                     AppStateEmpty ->
@@ -1601,9 +1697,9 @@ appComponent =
                         _createGame
                         unit
                         createGameComponent
-                        (activePlayerId /\ openGames)
+                        { activePlayerId, openGames, hasLocalGame: Maybe.isJust savedLocalGame }
                         case _ of
-                          CreateGame config -> Hooks.raise outputToken $ Message.CreateRequest config
+                          CreateGame config -> send $ Message.CreateRequest config
                           CreateLocalGame config -> do
                             -- Discard a possibly pending AI response which
                             -- belongs to the previous local game.
@@ -1620,7 +1716,10 @@ appComponent =
                               }
                             resetAIWorker field
                             liftEffect $ putHistoryState AppHistoryStateLocalGame
-                          CloseGame gameId -> Hooks.raise outputToken $ Message.CloseRequest gameId
+                          ContinueLocalGame -> do
+                            continueLocalGame
+                            liftEffect $ putHistoryState AppHistoryStateLocalGame
+                          CloseGame gameId -> send $ Message.CloseRequest gameId
                 ]
             ]
         ]
@@ -1706,6 +1805,9 @@ btnNotAllowedClass = "btn-not-allowed"
 btnMrClass :: String
 btnMrClass = "btn-mr"
 
+btnMlClass :: String
+btnMlClass = "btn-ml"
+
 inputNicknameClass :: String
 inputNicknameClass = "input-nickname"
 
@@ -1772,6 +1874,12 @@ gameActionsClass = "game-actions"
 topBarRightClass :: String
 topBarRightClass = "top-bar-right"
 
+reconnectingClass :: String
+reconnectingClass = "reconnecting"
+
+formErrorClass :: String
+formErrorClass = "form-error"
+
 btnActionClass :: String
 btnActionClass = "btn-action"
 
@@ -1813,7 +1921,18 @@ main = do
     cleanedSearchParams = URLSearchParams.delete "code" $ URLSearchParams.delete "state" searchParams
     cleanedStr = URLSearchParams.toString cleanedSearchParams
     cleanedUrl = currentPath <> if cleanedStr == "" then "" else "?" <> cleanedStr
-  History.replaceState (unsafeToForeign AppHistoryStateEmpty) (History.DocumentTitle "kropki") (History.URL cleanedUrl) history
+  -- The state survives a reload.
+  previousState <- History.state history
+  let
+    isLocalGame = Maybe.isNothing maybeGameId && not (isNull previousState || isUndefined previousState) &&
+      case unsafeFromForeign previousState of
+        AppHistoryStateLocalGame -> true
+        _ -> false
+    initialState = case maybeGameId of
+      Maybe.Just gameId -> AppHistoryStateGame gameId
+      Maybe.Nothing | isLocalGame -> AppHistoryStateLocalGame
+      Maybe.Nothing -> AppHistoryStateEmpty
+  History.replaceState (unsafeToForeign initialState) (History.DocumentTitle "kropki") (History.URL cleanedUrl) history
 
   HA.runHalogenAff do
     body <- HA.awaitBody
@@ -1821,9 +1940,10 @@ main = do
       input <-
         let
           read = CR.await >>= case _ of
-            Message.InitResponse playerId players openGames games ->
+            SocketMessage (Message.InitResponse playerId players openGames games) ->
               pure { playerId, players, openGames, games, watchingGameId: maybeGameId }
-            other -> (Console.warn $ "Unexpected first message: " <> show other) *> read
+            SocketMessage other -> (Console.warn $ "Unexpected first message: " <> show other) *> read
+            SocketClosed -> read
         in
           read
 
@@ -1838,6 +1958,8 @@ main = do
 
       _ <- H.liftEffect $ HS.subscribe io.messages $ wsSender connectionRef
 
+      when isLocalGame $ void $ lift $ io.query $ H.mkTell $ AppQueryHistory AppHistoryStateLocalGame
+
       popStateListener <- H.liftEffect $ EET.eventListener \ev ->
         for_ (PopStateEvent.fromEvent ev) \pse -> do
           let foreignState = PopStateEvent.state pse
@@ -1846,4 +1968,8 @@ main = do
             Aff.launchAff_ $ void $ io.query $ H.mkTell $ AppQueryHistory state
       H.liftEffect $ EET.addEventListener (wrap "popstate") popStateListener false (Window.toEventTarget window)
 
-      CR.consumer \response -> (io.query $ H.mkTell $ AppQueryMessage response) *> pure Maybe.Nothing
+      CR.consumer \event -> do
+        void $ io.query $ H.mkTell $ case event of
+          SocketMessage response -> AppQueryMessage response
+          SocketClosed -> AppQueryDisconnected
+        pure Maybe.Nothing
