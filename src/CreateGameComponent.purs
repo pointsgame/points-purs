@@ -11,7 +11,7 @@ import Data.Either (Either(..))
 import Data.Foldable (for_)
 import Data.Int as Int
 import Data.Map as Map
-import Data.Maybe (Maybe(..), isNothing)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Data.Tuple (Tuple(..), fst)
 import Data.Tuple.Nested ((/\))
 import Effect.Aff.Class (class MonadAff)
@@ -21,9 +21,11 @@ import Halogen.HTML.Events as HE
 import Halogen.HTML.Properties as HP
 import Halogen.HTML.Properties.ARIA as HPA
 import Halogen.Hooks as Hooks
-import Html (card, cls, page, row)
+import Html (card, cls, page, row, segmented)
 import Message as Message
 import Opening as Opening
+import Player (Player(..))
+import Player as Player
 
 type Input =
   { activePlayerId :: Maybe Message.PlayerId
@@ -32,8 +34,13 @@ type Input =
 
 data Output
   = CreateGame Message.GameConfig
-  | CreateLocalGame Message.GameConfig
+  -- | A game on this device. The AI plays for the given side.
+  | StartLocalGame Message.GameConfig (Maybe Player)
   | CloseGame Message.GameId
+
+data Opponent = Online | AI | Local
+
+derive instance Eq Opponent
 
 -- | The values as they are typed.
 type Form =
@@ -99,12 +106,20 @@ openings =
 createGameComponent :: forall query m. MonadAff m => H.Component query Input Output m
 createGameComponent =
   Hooks.component \{ outputToken } { activePlayerId, openGames } -> Hooks.do
+    chosenOpponent /\ opponentId <- Hooks.useState (Nothing :: Maybe Opponent)
+    humanPlayer /\ humanPlayerId <- Hooks.useState Red
     ownForm /\ formId <- Hooks.useState defaultForm
     error /\ errorId <- Hooks.useState (Nothing :: Maybe String)
     let
+      signedIn = isJust activePlayerId
+      -- Playing online isn't possible right away without signing in.
+      opponent = fromMaybe (if signedIn then Online else AI) chosenOpponent
+
       -- While our game waits for an opponent its parameters are shown.
-      waitingGame = activePlayerId >>= \playerId ->
-        Array.find (\(Tuple _ openGame) -> openGame.playerId == playerId) (Map.toUnfoldable openGames)
+      waitingGame =
+        if opponent /= Online then Nothing
+        else activePlayerId >>= \playerId ->
+          Array.find (\(Tuple _ openGame) -> openGame.playerId == playerId) (Map.toUnfoldable openGames)
 
       form = case waitingGame of
         Just (Tuple _ openGame) -> fromConfig openGame.config
@@ -132,35 +147,33 @@ createGameComponent =
 
       unit' text = HH.span [ cls "row-unit" ] [ HH.text text ]
 
-      actions = case waitingGame of
-        Nothing ->
-          [ HH.button
-              [ cls "btn btn-primary"
-              , HP.type_ HP.ButtonButton
-              , HP.disabled $ isNothing activePlayerId
-              , HP.title $ if isNothing activePlayerId then "You must be signed in to create a game" else ""
-              , HE.onClick $ const $ submit CreateGame $ toConfig form >>= longEnough
-              ]
-              [ HH.text "Create game" ]
-          , HH.button
-              [ cls "btn"
-              , HP.type_ HP.ButtonButton
-              , HE.onClick $ const $ submit CreateLocalGame $ toConfig form
-              ]
-              [ HH.text "Local game" ]
+      button classes isDisabled text onClick =
+        HH.button
+          [ cls $ "btn " <> classes
+          , HP.type_ HP.ButtonButton
+          , HP.disabled isDisabled
+          , HE.onClick $ const onClick
           ]
-        Just waiting ->
-          [ HH.button
-              [ cls "btn"
-              , HP.type_ HP.ButtonButton
-              , HE.onClick $ const $ Hooks.raise outputToken $ CloseGame $ fst waiting
-              ]
-              [ HH.text "Cancel game" ]
-          ]
+          [ HH.text text ]
+
+      action = case opponent, waitingGame of
+        Online, Just waiting -> button "" false "Cancel game" $ Hooks.raise outputToken $ CloseGame $ fst waiting
+        Online, Nothing -> button "btn-primary" (not signedIn) "Create game" $ submit CreateGame $ toConfig form >>= longEnough
+        AI, _ -> button "btn-primary" false "Start game"
+          $ submit (\config -> StartLocalGame config $ Just $ Player.nextPlayer humanPlayer)
+          $ toConfig form
+        Local, _ -> button "btn-primary" false "Start game" $ submit (\config -> StartLocalGame config Nothing) $ toConfig form
 
     Hooks.pure $ page
-      [ card "create-game" (if disabled then "Waiting for an opponent…" else "New game")
-          [ row "width" "Board"
+      [ card "create-game" (if disabled then "Waiting for an opponent…" else "New game") $
+          [ segmented "opponent" "Opponent"
+              [ { value: Online, text: "Online" }
+              , { value: AI, text: "Against AI" }
+              , { value: Local, text: "On one device" }
+              ]
+              opponent
+              \value -> Hooks.put opponentId (Just value) *> Hooks.put errorId Nothing
+          , row "width" "Board"
               [ number "width" "Width" ranges.side form.width \val -> _ { width = val }
               , unit' "×"
               , number "height" "Height" ranges.side form.height \val -> _ { height = val }
@@ -186,9 +199,28 @@ createGameComponent =
               [ number "increment" "Increment" ranges.increment form.increment \val -> _ { increment = val }
               , unit' "s per move"
               ]
-          , HH.div [ cls "actions" ] actions
-          , case error of
-              Just message | not disabled -> HH.p [ cls "form-error", HPA.role "alert" ] [ HH.text message ]
-              _ -> HH.text ""
           ]
+            <>
+              ( if opponent /= AI then []
+                else
+                  [ HH.div
+                      [ cls "row" ]
+                      [ HH.span_ [ HH.text "You play" ]
+                      , segmented "human-player" "You play"
+                          [ { value: Red, text: "First" }
+                          , { value: Black, text: "Second" }
+                          ]
+                          humanPlayer
+                          $ Hooks.put humanPlayerId
+                      ]
+                  ]
+              )
+            <>
+              [ HH.div [ cls "actions" ] [ action ]
+              , if opponent == Online && not signedIn then HH.p [ cls "form-hint" ] [ HH.text "Sign in from the menu to play online" ]
+                else HH.text ""
+              , case error of
+                  Just message | not disabled -> HH.p [ cls "form-error", HPA.role "alert" ] [ HH.text message ]
+                  _ -> HH.text ""
+              ]
       ]

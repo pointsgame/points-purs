@@ -29,6 +29,8 @@ type GameHeader =
   , timeLeft :: Clocks
   , finished :: Boolean
   , winner :: Maybe Player
+  -- | The AI is choosing a move now.
+  , thinking :: Boolean
   , field :: Field
   }
 
@@ -50,8 +52,9 @@ gameHeader drawSettings game =
           Just winner | winner == player -> HH.strong
           Nothing | not game.finished -> HH.span
           _ -> HH.em
+        isThinking = game.thinking && player == Field.nextPlayer game.field
       in
-        element [ cls "player-name" ] [ HH.text text ]
+        element [ cls $ "player-name" <> if isThinking then " is-thinking" else "" ] [ HH.text text ]
   in
     HH.div
       [ cls "game-header" ]

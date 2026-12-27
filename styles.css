@@ -136,6 +136,47 @@ input[type="checkbox"] {
   accent-color: var(--accent);
 }
 
+/* A choice between a few visible options */
+.segmented {
+  display: flex;
+  padding: 2px;
+  border-radius: var(--radius);
+  background-color: var(--surface-muted);
+  font-size: 0.85rem;
+
+  label {
+    position: relative;
+    flex: 1;
+    text-align: center;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  /* Still receives focus */
+  input {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  span {
+    display: block;
+    padding: 0.35rem 0.6rem;
+    border-radius: calc(var(--radius) - 2px);
+    color: var(--text-muted);
+  }
+
+  :checked + span {
+    background-color: light-dark(#fff, #4a515b);
+    color: var(--text);
+    box-shadow: 0 1px 3px rgb(0 0 0 / 20%);
+  }
+
+  :focus-visible + span {
+    outline: 2px solid var(--accent);
+  }
+}
+
 /* ── Layout ── */
 
 .app-root {
@@ -198,12 +239,8 @@ input[type="checkbox"] {
   white-space: nowrap;
 }
 
-.ai-toggle {
-  display: flex;
-  align-items: center;
-  gap: 0.35rem;
-  font-size: 0.9rem;
-  cursor: pointer;
+.ai-player {
+  font-size: 0.85rem;
 }
 
 .game-header {
@@ -232,6 +269,16 @@ input[type="checkbox"] {
   max-width: 12rem;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.is-thinking {
+  animation: thinking 1s ease-in-out infinite alternate;
+}
+
+@keyframes thinking {
+  to {
+    opacity: 0.35;
+  }
 }
 
 .score {
@@ -580,6 +627,16 @@ button.roster-row {
   .actions > * {
     flex: 1;
   }
+
+  > .segmented {
+    margin-bottom: 0.75rem;
+  }
+}
+
+.form-hint {
+  margin: 0.75rem 0 0;
+  color: var(--text-muted);
+  font-size: 0.85rem;
 }
 
 .form-error {
@@ -715,5 +772,10 @@ button.roster-row {
   .btn,
   .hamburger line {
     transition: none;
+  }
+
+  .is-thinking {
+    animation: none;
+    opacity: 0.5;
   }
 }

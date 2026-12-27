@@ -5,6 +5,7 @@ module LocalGame
   , PersistentLocalGame
   , PersistentMove
   , fromPersistent
+  , isAITurn
   , play
   , redo
   , start
@@ -37,6 +38,8 @@ import Player (Player(..))
 
 type LocalGame =
   { config :: GameConfig
+  -- | The side the AI plays for.
+  , ai :: Maybe Player
   -- | When the clocks were set the last time.
   , puttingTime :: Instant
   , timeLeft :: Clocks
@@ -56,6 +59,7 @@ type PersistentMove = { x :: Int, y :: Int, player :: String }
 -- | currently undone.
 type PersistentLocalGame =
   { config :: GameConfig
+  , ai :: Maybe String
   , timeLeft :: { red :: Number, black :: Number }
   , moves :: Array PersistentMove
   , opening :: Maybe Int
@@ -67,9 +71,10 @@ increment game = Milliseconds $ Int.toNumber game.config.time.increment * 1000.0
 
 -- | Starts a game with the given opening moves already on the field. They
 -- | alternate between the players starting with the first one.
-start :: Instant -> GameConfig -> Array Pos -> LocalGame
-start now config openingMoves =
+start :: Instant -> GameConfig -> Maybe Player -> Array Pos -> LocalGame
+start now config ai openingMoves =
   { config
+  , ai
   , puttingTime: now
   , timeLeft: Clocks.same config.time.total
   , fields: NonEmptyList.singleton $ Array.foldl
@@ -78,6 +83,9 @@ start now config openingMoves =
       openingMoves
   , redoFields: Nil
   }
+
+isAITurn :: LocalGame -> Boolean
+isAITurn game = game.ai == Just (Field.nextPlayer $ NonEmptyList.head game.fields)
 
 -- | Switches to the position after a move of the current player.
 advance :: Instant -> Field -> List Field -> LocalGame -> LocalGame
@@ -96,8 +104,14 @@ advance now field redoFields game =
 play :: Pos -> Instant -> LocalGame -> Maybe LocalGame
 play pos now game = Field.putNextPoint pos (NonEmptyList.head game.fields) <#> \field -> advance now field Nil game
 
+-- | Takes back the last move. In a game with the AI its moves are taken back
+-- | together with the ones they answer, so it's always the turn of a human
+-- | afterwards.
 undo :: Instant -> LocalGame -> Maybe LocalGame
-undo now game = case NonEmptyList.uncons game.fields of
+undo now game = undoMove now game >>= \newGame -> if isAITurn newGame then undo now newGame else Just newGame
+
+undoMove :: Instant -> LocalGame -> Maybe LocalGame
+undoMove now game = case NonEmptyList.uncons game.fields of
   { head: field, tail: Cons previousField rest } -> Just game
     { puttingTime = now
     , timeLeft = Clocks.spend (Field.nextPlayer previousField) (increment game) game.timeLeft
@@ -106,8 +120,14 @@ undo now game = case NonEmptyList.uncons game.fields of
     }
   _ -> Nothing
 
+-- | The opposite of `undo`. It's the turn of the AI afterwards if its answer
+-- | isn't known.
 redo :: Instant -> LocalGame -> Maybe LocalGame
-redo now game = List.uncons game.redoFields <#> \{ head: field, tail: rest } -> advance now field rest game
+redo now game = redoMove now game <#> \newGame ->
+  if isAITurn newGame then Maybe.fromMaybe newGame $ redo now newGame else newGame
+
+redoMove :: Instant -> LocalGame -> Maybe LocalGame
+redoMove now game = List.uncons game.redoFields <#> \{ head: field, tail: rest } -> advance now field rest game
 
 encodePlayer :: Player -> String
 encodePlayer Red = "Red"
@@ -121,6 +141,7 @@ decodePlayer _ = Nothing
 toPersistent :: LocalGame -> PersistentLocalGame
 toPersistent game =
   { config: game.config
+  , ai: encodePlayer <$> game.ai
   , timeLeft: { red: unwrap game.timeLeft.red, black: unwrap game.timeLeft.black }
   , moves:
       map (\(Tuple (Tuple x y) player) -> { x, y, player: encodePlayer player })
@@ -152,6 +173,7 @@ fromPersistent now persistent = do
   fields <- NonEmptyList.fromList $ NonEmptyList.drop redoCount allFields
   pure
     { config: persistent.config
+    , ai: persistent.ai >>= decodePlayer
     , puttingTime: now
     , timeLeft: { red: wrap persistent.timeLeft.red, black: wrap persistent.timeLeft.black }
     , fields

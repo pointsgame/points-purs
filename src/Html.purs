@@ -6,11 +6,14 @@ module Html
   , inputRow
   , page
   , row
+  , segmented
   ) where
 
 import Prelude
 
 import Data.Newtype (wrap)
+import Halogen.HTML.Events as HE
+import Halogen.HTML.Properties.ARIA as HPA
 import Halogen.HTML as HH
 import Halogen.HTML.Properties as HP
 
@@ -44,3 +47,18 @@ row id label controls =
 inputRow :: forall w i. String -> HH.HTML w i -> HH.HTML w i
 inputRow label control =
   HH.label [ cls "row" ] [ HH.span_ [ HH.text label ], control ]
+
+-- | A choice between a few options which are all visible. The first parameter is
+-- | a unique name, the second one describes the choice.
+segmented :: forall w i a. Eq a => String -> String -> Array { value :: a, text :: String } -> a -> (a -> i) -> HH.HTML w i
+segmented name label options selected onSelect =
+  HH.div [ cls "segmented", HPA.role "radiogroup", HPA.label label ] $ options <#> \{ value, text } ->
+    HH.label_
+      [ HH.input
+          [ HP.type_ HP.InputRadio
+          , HP.name name
+          , HP.checked $ value == selected
+          , HE.onChange $ const $ onSelect value
+          ]
+      , HH.span_ [ HH.text text ]
+      ]

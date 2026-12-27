@@ -9,8 +9,9 @@ import Prelude
 import BoardColors (defaultDarkColors, withColors)
 import Clocks as Clocks
 import CreateGameComponent as CreateGame
+import Data.Array as Array
 import Data.DateTime.Instant as Instant
-import Data.Foldable (for_)
+import Data.Foldable (for_, traverse_)
 import Data.List.NonEmpty (NonEmptyList)
 import Data.List.NonEmpty as NonEmptyList
 import Data.Map as Map
@@ -32,6 +33,7 @@ import Halogen as H
 import Halogen.HTML as HH
 import Halogen.HTML.Events as HE
 import Halogen.HTML.Properties as HP
+import Halogen.HTML.Properties.ARIA as HPA
 import Halogen.Hooks as Hooks
 import Halogen.Subscription as HS
 import Html (cls)
@@ -42,7 +44,7 @@ import Message as Message
 import OnlineGame (OnlineGame)
 import OnlineGame as OnlineGame
 import Opening as Opening
-import Player (Player)
+import Player (Player(..))
 import ProfileComponent (Availability(..))
 import ProfileComponent as Profile
 import Render (defaultDrawSettings)
@@ -100,6 +102,21 @@ modifyOnlineGame gameId f = case _ of
   OnlineGameScreen game | game.gameId == gameId -> OnlineGameScreen $ f game
   other -> other
 
+-- | Who can play a local game.
+aiPlayers :: Array { player :: Maybe Player, text :: String }
+aiPlayers =
+  [ { player: Nothing, text: "Two players" }
+  , { player: Just Red, text: "AI plays first" }
+  , { player: Just Black, text: "AI plays second" }
+  ]
+
+-- | The name of a side in a local game where the AI might play for one of them.
+localPlayerName :: Maybe Player -> Player -> String
+localPlayerName aiPlayer player = case aiPlayer of
+  Just player' | player' == player -> "🤖 AI"
+  Just _ -> "You"
+  Nothing -> if player == Red then "Player 1" else "Player 2"
+
 drawSettingsKey :: String
 drawSettingsKey = "draw-settings"
 
@@ -151,24 +168,44 @@ appComponent =
         UsePersistentState.put localGameKey savedLocalGameId $ Just $ LocalGame.toPersistent game
 
       -- Changes the local game if it's shown and the change is possible.
-      -- Returns the new position.
       updateLocalGame change = do
         now <- liftEffect Now.now
         currentScreen <- Hooks.get screenId
         case currentScreen of
           LocalGameScreen game | Just newGame <- change now game -> do
             putLocalGame newGame
-            pure $ Just $ NonEmptyList.head newGame.fields
+            pure $ Just { from: NonEmptyList.head game.fields, to: NonEmptyList.head newGame.fields }
           _ -> pure Nothing
 
-      playLocalGame pos = do
-        newField <- updateLocalGame $ LocalGame.play pos
-        when (isJust newField) $ liftEffect playMoveSound
-        pure newField
+      playLocalGame isAllowed pos = do
+        step <- updateLocalGame \now game -> if isAllowed game then LocalGame.play pos now game else Nothing
+        when (isJust step) $ liftEffect playMoveSound
+        pure step
 
-    ai <- useAI playLocalGame
+    ai <- useAI $ playLocalGame LocalGame.isAITurn
 
     let
+      requestAIMove = do
+        currentScreen <- Hooks.get screenId
+        case currentScreen of
+          LocalGameScreen game | LocalGame.isAITurn game -> ai.requestMove $ NonEmptyList.head game.fields
+          _ -> pure unit
+
+      -- A human changed the position.
+      followStep = traverse_ \step -> do
+        ai.update step
+        requestAIMove
+
+      showLocalGame game = do
+        ai.stop
+        ai.sync $ NonEmptyList.head game.fields
+        requestAIMove
+
+      changeAIPlayer player = do
+        void $ updateLocalGame \_ game -> Just game { ai = player }
+        ai.stop
+        requestAIMove
+
       -- Everything sent without a connection would be lost, and before the init
       -- message the server's view of our subscriptions is unknown.
       send request = do
@@ -196,7 +233,7 @@ appComponent =
             case saved >>= LocalGame.fromPersistent now of
               Just game -> do
                 Hooks.put screenId $ LocalGameScreen game
-                ai.resume $ NonEmptyList.head game.fields
+                showLocalGame game
               Nothing -> Hooks.put screenId HomeScreen
           Route.DrawSettings -> Hooks.put screenId DrawSettingsScreen
           Route.Profile -> Hooks.put screenId $ ProfileScreen AvailabilityInit
@@ -205,13 +242,13 @@ appComponent =
         open route
         liftEffect $ Route.push route
 
-      startLocalGame config = do
+      startLocalGame config aiPlayer = do
         unsubscribe
         openingMoves <- liftEffect $ Opening.moves config.opening config.size.width config.size.height
         now <- liftEffect Now.now
-        let game = LocalGame.start now config openingMoves
+        let game = LocalGame.start now config aiPlayer openingMoves
         putLocalGame game
-        ai.start $ NonEmptyList.head game.fields
+        showLocalGame game
         liftEffect $ Route.push Route.LocalGame
 
       saveSgf = do
@@ -236,8 +273,8 @@ appComponent =
         target <- Window.toEventTarget <$> HTML.window
         listener <- EET.eventListener \event ->
           for_ (KeyboardEvent.fromEvent event) \ke -> case KeyboardEvent.key ke of
-            "ArrowLeft" -> push $ unlessThinking $ updateLocalGame LocalGame.undo >>= \newField -> for_ newField ai.pointUndone
-            "ArrowRight" -> push $ unlessThinking $ updateLocalGame LocalGame.redo >>= \newField -> for_ newField ai.pointPut
+            "ArrowLeft" -> push $ unlessThinking $ updateLocalGame LocalGame.undo >>= followStep
+            "ArrowRight" -> push $ unlessThinking $ updateLocalGame LocalGame.redo >>= followStep
             "s" | KeyboardEvent.ctrlKey ke -> do
               Event.preventDefault event
               push saveSgf
@@ -363,17 +400,19 @@ appComponent =
             , timeLeft: game.timeLeft
             , finished: isJust game.result
             , winner: OnlineGame.winner game
+            , thinking: false
             , field: NonEmptyList.head game.fields
             }
           ]
         LocalGameScreen game ->
           [ { gameId: "local"
-            , redName: "Player 1"
-            , blackName: "Player 2"
+            , redName: localPlayerName game.ai Red
+            , blackName: localPlayerName game.ai Black
             , puttingTime: game.puttingTime
             , timeLeft: game.timeLeft
             , finished: false
             , winner: Nothing
+            , thinking: ai.thinking
             , field: NonEmptyList.head game.fields
             }
           ]
@@ -411,16 +450,14 @@ appComponent =
         OnlineGameScreen game | isNothing game.result ->
           maybe [] (onlineGameActions game) $ OnlineGame.playerColor activePlayerId game
         LocalGameScreen game ->
-          [ HH.label
-              [ cls "ai-toggle" ]
-              [ HH.input
-                  [ HP.id "ai-enabled"
-                  , HP.type_ HP.InputCheckbox
-                  , HP.checked ai.enabled
-                  , HE.onChecked \enabled -> ai.setEnabled enabled $ NonEmptyList.head game.fields
-                  ]
-              , HH.text "AI"
+          [ HH.select
+              [ HP.id "ai-player"
+              , cls "ai-player"
+              , HPA.label "Who plays"
+              , HP.title "Who plays"
+              , HE.onSelectedIndexChange \index -> for_ (Array.index aiPlayers index) \{ player } -> changeAIPlayer player
               ]
+              $ aiPlayers <#> \{ player, text } -> HH.option [ HP.selected $ player == game.ai ] [ HH.text text ]
           ]
         _ -> []
 
@@ -460,11 +497,8 @@ appComponent =
               }
             send $ Message.PutPointRequest game.gameId { x, y }
         LocalGameScreen game ->
-          board game.fields (not ai.thinking) \pos -> do
-            newField <- playLocalGame pos
-            for_ newField \field -> do
-              ai.pointPut field
-              ai.requestMove field
+          board game.fields (not ai.thinking && not (LocalGame.isAITurn game)) \pos ->
+            playLocalGame (not <<< LocalGame.isAITurn) pos >>= followStep
         DrawSettingsScreen ->
           HH.slot _drawSettings unit DrawSettings.drawSettingsComponent { drawSettings: savedDrawSettings, darkColors, dark } \(DrawSettings.UpdateSettings settings) -> do
             UsePersistentState.put drawSettingsKey drawSettingsId settings.drawSettings
@@ -484,7 +518,7 @@ appComponent =
         HomeScreen ->
           HH.slot _createGame unit CreateGame.createGameComponent { activePlayerId, openGames } case _ of
             CreateGame.CreateGame config -> send $ Message.CreateRequest config
-            CreateGame.CreateLocalGame config -> startLocalGame config
+            CreateGame.StartLocalGame config aiPlayer -> startLocalGame config aiPlayer
             CreateGame.CloseGame gameId -> send $ Message.CloseRequest gameId
 
     Hooks.pure $ HH.div
@@ -516,7 +550,7 @@ appComponent =
               , games
               , openGames
               , players
-              , localGame: savedLocalGame <#> _.config
+              , localGame: savedLocalGame <#> \{ config, ai: aiPlayer } -> { config, withAI: isJust aiPlayer }
               , shownGameId: case screen of
                   OnlineGameScreen game -> Just game.gameId
                   _ -> Nothing

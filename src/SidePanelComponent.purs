@@ -38,8 +38,8 @@ type Input =
   , games :: Message.Games
   , openGames :: Message.OpenGames
   , players :: Message.Players
-  -- | The parameters of the saved local game.
-  , localGame :: Maybe Message.GameConfig
+  -- | The saved local game.
+  , localGame :: Maybe { config :: Message.GameConfig, withAI :: Boolean }
   -- | What is shown now.
   , shownGameId :: Maybe Message.GameId
   , localGameShown :: Boolean
@@ -53,10 +53,10 @@ sidePanelComponent =
     let
       raise = Hooks.raise outputToken
 
-      localGame = input.localGame # foldMap \config ->
+      localGame = input.localGame # foldMap \{ config, withAI } ->
         [ HH.div
             [ cls "roster-removable" ]
-            [ clickableRow input.localGameShown "" [ HH.text "Local game" ] (configMeta config) $ raise ContinueLocalGame
+            [ clickableRow input.localGameShown "" [ HH.text $ if withAI then "AI game" else "Local game" ] (configMeta config) $ raise ContinueLocalGame
             , HH.button
                 [ cls $ "roster-remove" <> if isJust removal.pending then " btn-confirm" else ""
                 , HP.type_ HP.ButtonButton
