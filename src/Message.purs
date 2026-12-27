@@ -61,9 +61,34 @@ type PlayerId = String
 
 type FieldSize = { width :: Int, height :: Int }
 
-type GameTime = { total :: Int, increment :: Int }
+data TimeControl
+  -- | The increment is added to the clock after each move.
+  = Fischer
+  -- | The clock starts running only after the increment has passed since the
+  -- | previous move. What is not used is lost.
+  | Delay
 
-type TimeLeft = { red :: Int, black :: Int }
+derive instance Generic TimeControl _
+
+derive instance Eq TimeControl
+
+instance Show TimeControl where
+  show = genericShow
+
+instance EncodeJson TimeControl where
+  encodeJson Fischer = encodeJson "Fischer"
+  encodeJson Delay = encodeJson "Delay"
+
+instance DecodeJson TimeControl where
+  decodeJson json = decodeJson json >>= case _ of
+    "Fischer" -> Right Fischer
+    "Delay" -> Right Delay
+    other -> Left $ UnexpectedValue $ encodeJson other
+
+type GameTime = { total :: Int, increment :: Int, control :: TimeControl }
+
+-- | The delay is what is left of it for the player to move.
+type TimeLeft = { red :: Int, black :: Int, delay :: Int }
 
 data Opening = Cross | TripleCross | QuadrupleCross
 

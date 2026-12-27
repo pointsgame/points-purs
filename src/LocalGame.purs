@@ -2,8 +2,10 @@
 -- | saving the game is up to the caller.
 module LocalGame
   ( LocalGame
+  , PersistentConfig
   , PersistentLocalGame
   , PersistentMove
+  , configFromPersistent
   , fromPersistent
   , isAITurn
   , play
@@ -20,7 +22,6 @@ import Clocks as Clocks
 import Data.Array as Array
 import Data.DateTime.Instant (Instant)
 import Data.DateTime.Instant as Instant
-import Data.Int as Int
 import Data.List (List(..))
 import Data.List as List
 import Data.List.NonEmpty (NonEmptyList)
@@ -28,12 +29,12 @@ import Data.List.NonEmpty as NonEmptyList
 import Data.Maybe (Maybe(..))
 import Data.Maybe as Maybe
 import Data.Newtype (unwrap, wrap)
-import Data.Time.Duration (Milliseconds(..))
 import Data.Traversable (traverse)
 import Data.Tuple (Tuple(..))
 import Field (Field, Pos)
 import Field as Field
 import Message (GameConfig)
+import Message as Message
 import Player (Player(..))
 
 type LocalGame =
@@ -49,6 +50,13 @@ type LocalGame =
   , redoFields :: List Field
   }
 
+-- | Games saved before other time controls appeared don't have one.
+type PersistentConfig =
+  { size :: Message.FieldSize
+  , time :: { total :: Int, increment :: Int, control :: Maybe Message.TimeControl }
+  , opening :: Message.Opening
+  }
+
 -- | A single placed point in a form that can be persisted.
 type PersistentMove = { x :: Int, y :: Int, player :: String }
 
@@ -58,16 +66,13 @@ type PersistentMove = { x :: Int, y :: Int, player :: String }
 -- | make the initial field and can't be undone, and the number of moves
 -- | currently undone.
 type PersistentLocalGame =
-  { config :: GameConfig
+  { config :: PersistentConfig
   , ai :: Maybe String
   , timeLeft :: { red :: Number, black :: Number }
   , moves :: Array PersistentMove
   , opening :: Maybe Int
   , redo :: Int
   }
-
-increment :: LocalGame -> Milliseconds
-increment game = Milliseconds $ Int.toNumber game.config.time.increment * 1000.0
 
 -- | Starts a game with the given opening moves already on the field. They
 -- | alternate between the players starting with the first one.
@@ -76,7 +81,7 @@ start now config ai openingMoves =
   { config
   , ai
   , puttingTime: now
-  , timeLeft: Clocks.same config.time.total
+  , timeLeft: Clocks.start config.time
   , fields: NonEmptyList.singleton $ Array.foldl
       (\field pos -> Maybe.fromMaybe field $ Field.putNextPoint pos field)
       (Field.emptyField config.size.width config.size.height)
@@ -95,7 +100,7 @@ advance now field redoFields game =
   in
     game
       { puttingTime = now
-      , timeLeft = Clocks.add player (increment game) $ Clocks.spend player (Instant.diff now game.puttingTime) game.timeLeft
+      , timeLeft = Clocks.completeMove game.config.time player (Instant.diff now game.puttingTime) game.timeLeft
       , fields = NonEmptyList.cons field game.fields
       , redoFields = redoFields
       }
@@ -114,7 +119,7 @@ undoMove :: Instant -> LocalGame -> Maybe LocalGame
 undoMove now game = case NonEmptyList.uncons game.fields of
   { head: field, tail: Cons previousField rest } -> Just game
     { puttingTime = now
-    , timeLeft = Clocks.spend (Field.nextPlayer previousField) (increment game) game.timeLeft
+    , timeLeft = Clocks.takeIncrement game.config.time (Field.nextPlayer previousField) game.timeLeft
     , fields = NonEmptyList.cons' previousField rest
     , redoFields = Cons field game.redoFields
     }
@@ -140,7 +145,7 @@ decodePlayer _ = Nothing
 
 toPersistent :: LocalGame -> PersistentLocalGame
 toPersistent game =
-  { config: game.config
+  { config: game.config { time { control = Just game.config.time.control } }
   , ai: encodePlayer <$> game.ai
   , timeLeft: { red: unwrap game.timeLeft.red, black: unwrap game.timeLeft.black }
   , moves:
@@ -154,10 +159,14 @@ toPersistent game =
   , redo: List.length game.redoFields
   }
 
+configFromPersistent :: PersistentConfig -> GameConfig
+configFromPersistent config = config { time { control = Maybe.fromMaybe Message.Fischer config.time.control } }
+
 fromPersistent :: Instant -> PersistentLocalGame -> Maybe LocalGame
 fromPersistent now persistent = do
   moves <- traverse (\move -> Tuple (Tuple move.x move.y) <$> decodePlayer move.player) persistent.moves
   let
+    config = configFromPersistent persistent.config
     { before: openingMoves, after: gameMoves } = Array.splitAt (Maybe.fromMaybe 0 persistent.opening) moves
     putMove field (Tuple pos player) = Field.putPoint pos player field
     initialField = Array.foldl (\field move -> Maybe.fromMaybe field $ putMove field move)
@@ -172,10 +181,10 @@ fromPersistent now persistent = do
     redoCount = clamp 0 (NonEmptyList.length allFields - 1) persistent.redo
   fields <- NonEmptyList.fromList $ NonEmptyList.drop redoCount allFields
   pure
-    { config: persistent.config
+    { config
     , ai: persistent.ai >>= decodePlayer
     , puttingTime: now
-    , timeLeft: { red: wrap persistent.timeLeft.red, black: wrap persistent.timeLeft.black }
+    , timeLeft: Clocks.nextMove config.time { red: wrap persistent.timeLeft.red, black: wrap persistent.timeLeft.black }
     , fields
     , redoFields: List.reverse $ NonEmptyList.take redoCount allFields
     }

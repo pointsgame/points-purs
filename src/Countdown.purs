@@ -1,4 +1,7 @@
-module Countdown where
+module Countdown
+  ( countdown
+  , idleCountdown
+  ) where
 
 import Prelude
 
@@ -6,28 +9,69 @@ import CSS as CSS
 import Data.Int as Int
 import Data.MediaType (MediaType(..))
 import Data.Newtype (unwrap, wrap)
-import Data.Time.Duration (Milliseconds)
+import Data.Time.Duration (Milliseconds(..))
 import Halogen.HTML as HH
 import Halogen.HTML.CSS as HCSS
 import Halogen.HTML.Elements as HEl
 import Halogen.HTML.Properties as HP
 
-countdown :: String -> Boolean -> Milliseconds -> HH.PlainHTML
-countdown name active duration =
-  if active then activeCountdown name duration else idleCountdown duration
+-- | An animation with the given name, duration, delay, timing function and
+-- | number of iterations. `CSS.animation` calls its first time a delay, but
+-- | writes it first, where CSS expects the duration.
+animation :: String -> CSS.Time -> CSS.Time -> CSS.TimingFunction -> Int -> CSS.CSS
+animation name duration delay timing iterations =
+  CSS.animation
+    (CSS.fromString name)
+    duration
+    timing
+    delay
+    (CSS.iterationCount $ Int.toNumber iterations)
+    CSS.normalAnimationDirection
+    CSS.forwards
 
-activeCountdown :: String -> Milliseconds -> HH.PlainHTML
-activeCountdown name duration =
+-- | A running clock. It starts running only when the delay is over, and until
+-- | then the delay is counted down next to it.
+countdown :: String -> Milliseconds -> Milliseconds -> HH.PlainHTML
+countdown name hold duration
+  | hold <= Milliseconds 0.0 = activeCountdown name hold duration
+  | otherwise =
+      let
+        before = "before-" <> name
+        after = "after-" <> name
+        visibility = CSS.key (CSS.fromString "visibility")
+        -- Switches the visibility when the delay is over.
+        switch class_ from to = do
+          CSS.keyframesFromTo class_ (visibility from) (visibility to)
+          (CSS.star CSS.& CSS.byClass class_) CSS.? animation class_ (CSS.ms $ unwrap hold) (CSS.ms 0.0) CSS.stepEnd 1
+        classes = HP.classes <<< map wrap
+      in
+        HH.div
+          [ classes [ "delayed-clock" ] ]
+          [ HCSS.stylesheet do
+              switch before "visible" "hidden"
+              switch after "hidden" "visible"
+          , HH.div [ classes [ before ] ] [ idleCountdown duration ]
+          , HH.div [ classes [ after ] ] [ activeCountdown name hold duration ]
+          , HH.div [ classes [ "clock-delay", before ], HP.title "Delay" ] [ activeCountdown ("delay-" <> name) (Milliseconds 0.0) hold ]
+          ]
+
+-- | The countdown starts running in `hold` milliseconds.
+activeCountdown :: String -> Milliseconds -> Milliseconds -> HH.PlainHTML
+activeCountdown name hold duration =
   let
     millisLeft = Int.round $ unwrap duration
     secsLeft = millisLeft / 1000
     minsLeft = secsLeft / 60
     secsRest = secsLeft `mod` 60
     millisRest = millisLeft `mod` 1000
-    delay = Int.toNumber $ (secsRest - 60) * 1000 + millisRest
+    delay = unwrap hold + Int.toNumber ((secsRest - 60) * 1000 + millisRest)
+    scope = "countdown-" <> name
+    -- There might be several countdowns on the page.
+    part class_ = (CSS.star CSS.& CSS.byClass scope) CSS.|* (CSS.star CSS.& CSS.byClass class_)
   in
     HH.div
-      [ HCSS.style $ CSS.display CSS.flex
+      [ HP.class_ $ wrap scope
+      , HCSS.style $ CSS.display CSS.flex
       ]
       [ HEl.style [ HP.type_ $ MediaType "text/css" ]
           [ HH.text
@@ -52,27 +96,13 @@ activeCountdown name duration =
             ("seconds-count-" <> name)
             (CSS.key (CSS.fromString "--seconds") "60")
             (CSS.key (CSS.fromString "--seconds") "0")
-          (CSS.star CSS.& CSS.byClass "minutes") CSS.& CSS.pseudo ":after" CSS.? do
+          part "minutes" CSS.& CSS.pseudo ":after" CSS.? do
             CSS.key (CSS.fromString "counter-reset") "number var(--minutes)"
-            CSS.animation
-              (CSS.fromString ("minutes-count-" <> name))
-              (CSS.ms (delay - 30000.0))
-              CSS.linear
-              (CSS.sec $ Int.toNumber $ (minsLeft + 1) * 60)
-              (CSS.iterationCount 1.0)
-              CSS.normalAnimationDirection
-              CSS.forwards
+            animation ("minutes-count-" <> name) (CSS.sec $ Int.toNumber $ (minsLeft + 1) * 60) (CSS.ms (delay - 30000.0)) CSS.linear 1
             CSS.key (CSS.fromString "content") "counter(number, decimal-leading-zero)"
-          (CSS.star CSS.& CSS.byClass "seconds") CSS.& CSS.pseudo ":after" CSS.? do
+          part "seconds" CSS.& CSS.pseudo ":after" CSS.? do
             CSS.key (CSS.fromString "counter-reset") "number calc(mod(var(--seconds), 60))"
-            CSS.animation
-              (CSS.fromString ("seconds-count-" <> name))
-              (CSS.ms (delay - 500.0))
-              CSS.linear
-              (CSS.sec 60.0)
-              (CSS.iterationCount $ Int.toNumber $ minsLeft + 1)
-              CSS.normalAnimationDirection
-              CSS.forwards
+            animation ("seconds-count-" <> name) (CSS.sec 60.0) (CSS.ms (delay - 500.0)) CSS.linear (minsLeft + 1)
             CSS.key (CSS.fromString "content") "counter(number, decimal-leading-zero)"
       , HH.div [ HP.class_ $ wrap "minutes" ] []
       , HH.label_ [ HH.text ":" ]

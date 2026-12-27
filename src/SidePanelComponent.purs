@@ -174,8 +174,11 @@ configMeta { size, time, opening } =
     minutes = time.total / 60
     seconds = time.total `mod` 60
     pad = if seconds < 10 then "0" else ""
+    controlSymbol = case time.control of
+      Message.Fischer -> "+"
+      Message.Delay -> "d"
   in
     [ HH.text $ show size.width <> "x" <> show size.height <> "|" <> openingSymbol opening
     , HH.br_
-    , HH.text $ show minutes <> ":" <> pad <> show seconds <> "+" <> show time.increment
+    , HH.text $ show minutes <> ":" <> pad <> show seconds <> controlSymbol <> show time.increment
     ]

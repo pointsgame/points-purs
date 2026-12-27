@@ -49,11 +49,20 @@ type Form =
   , minutes :: String
   , seconds :: String
   , increment :: String
+  , control :: Message.TimeControl
   , opening :: Message.Opening
   }
 
 defaultForm :: Form
-defaultForm = { width: "39", height: "32", minutes: "5", seconds: "0", increment: "5", opening: Message.Cross }
+defaultForm =
+  { width: "39"
+  , height: "32"
+  , minutes: "5"
+  , seconds: "0"
+  , increment: "5"
+  , control: Message.Fischer
+  , opening: Message.Cross
+  }
 
 fromConfig :: Message.GameConfig -> Form
 fromConfig { size, time, opening } =
@@ -62,6 +71,7 @@ fromConfig { size, time, opening } =
   , minutes: show $ time.total / 60
   , seconds: show $ time.total `mod` 60
   , increment: show time.increment
+  , control: time.control
   , opening
   }
 
@@ -81,14 +91,23 @@ toConfig form = do
   height <- inRange "Height" ranges.side form.height
   minutes <- inRange "Minutes" ranges.minutes form.minutes
   seconds <- inRange "Seconds" ranges.seconds form.seconds
-  increment <- inRange "Increment" ranges.increment form.increment
+  increment <- inRange (_.name $ controlTexts form.control) ranges.increment form.increment
   unless (Opening.fits form.opening width height)
     $ Left "This opening needs a board of at least 18x18 with sides differing at most twice"
-  pure { size: { width, height }, time: { total: minutes * 60 + seconds, increment }, opening: form.opening }
+  pure
+    { size: { width, height }
+    , time: { total: minutes * 60 + seconds, increment, control: form.control }
+    , opening: form.opening
+    }
   where
   inRange name { from, to } str = case Int.fromString str of
     Just value | value >= from && value <= to -> Right value
     _ -> Left $ name <> " must be from " <> show from <> " to " <> show to
+
+controlTexts :: Message.TimeControl -> { name :: String, description :: String }
+controlTexts = case _ of
+  Message.Fischer -> { name: "Increment", description: "The time is added to the clock after each move" }
+  Message.Delay -> { name: "Delay", description: "The clock starts running only after this time on each move" }
 
 -- | Time is only enforced by the server.
 longEnough :: Message.GameConfig -> Either String Message.GameConfig
@@ -102,6 +121,9 @@ openings =
   , { value: "TripleCross", name: "Triple cross", opening: Message.TripleCross }
   , { value: "QuadrupleCross", name: "Quadruple cross", opening: Message.QuadrupleCross }
   ]
+
+controls :: Array Message.TimeControl
+controls = [ Message.Fischer, Message.Delay ]
 
 createGameComponent :: forall query m. MonadAff m => H.Component query Input Output m
 createGameComponent =
@@ -195,9 +217,19 @@ createGameComponent =
               , number "seconds" "Seconds" ranges.seconds form.seconds \val -> _ { seconds = val }
               , unit' "s"
               ]
-          , row "increment" "Increment"
-              [ number "increment" "Increment" ranges.increment form.increment \val -> _ { increment = val }
-              , unit' "s per move"
+          , row "increment" "Per move"
+              [ HH.select
+                  [ HP.id "time-control"
+                  , HPA.label "Time control"
+                  , HP.title $ _.description $ controlTexts form.control
+                  , HP.disabled disabled
+                  , HE.onSelectedIndexChange \index ->
+                      for_ (Array.index controls index) \control -> Hooks.modify_ formId _ { control = control }
+                  ]
+                  $ controls <#> \control ->
+                      HH.option [ HP.selected $ control == form.control ] [ HH.text $ _.name $ controlTexts control ]
+              , number "increment" (_.name $ controlTexts form.control) ranges.increment form.increment \val -> _ { increment = val }
+              , unit' "s"
               ]
           ]
             <>

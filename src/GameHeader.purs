@@ -6,7 +6,7 @@ module GameHeader
 import Prelude
 
 import Clocks (Clocks)
-import Countdown (countdown)
+import Countdown (countdown, idleCountdown)
 import Data.DateTime.Instant (Instant)
 import Data.DateTime.Instant as Instant
 import Data.Maybe (Maybe(..))
@@ -42,7 +42,11 @@ gameHeader drawSettings game =
     -- each time the clocks are set they need a new name to start over.
     clockName = game.gameId <> "-" <> NumberFormat.toString (unwrap $ Instant.unInstant game.puttingTime)
     clock player color time =
-      HH.div [ cls "clock" ] [ countdown (clockName <> "-" <> color) (not game.finished && player == Field.nextPlayer game.field) time ]
+      let
+        clockId = clockName <> "-" <> color
+        active = not game.finished && player == Field.nextPlayer game.field
+      in
+        HH.div [ cls "clock" ] [ if active then countdown clockId game.timeLeft.delay time else idleCountdown time ]
     dot player = SE.svg
       [ SA.classes [ HH.ClassName "player-dot" ], SA.viewBox 0.0 0.0 10.0 10.0 ]
       [ SE.circle [ SA.cx 5.0, SA.cy 5.0, SA.r 4.0, SA.fill $ SA.Named $ playerColor drawSettings player ] ]

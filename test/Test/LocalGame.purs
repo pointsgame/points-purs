@@ -15,7 +15,7 @@ import Effect (Effect)
 import Field as Field
 import LocalGame (LocalGame)
 import LocalGame as LocalGame
-import Message (GameConfig, Opening(..))
+import Message (GameConfig, Opening(..), TimeControl(..))
 import Player (Player(..))
 import Test.Spec (describe, it)
 import Test.Spec.Assertions (shouldEqual)
@@ -26,11 +26,17 @@ at :: Number -> Maybe Instant
 at = Instant.instant <<< Milliseconds
 
 config :: GameConfig
-config = { size: { width: 10, height: 10 }, time: { total: 60, increment: 5 }, opening: Cross }
+config = { size: { width: 10, height: 10 }, time: { total: 60, increment: 5, control: Fischer }, opening: Cross }
 
 -- | A game with 2 opening moves started at the zero moment.
 newGame :: Maybe LocalGame
-newGame = at 0.0 <#> \now -> LocalGame.start now config Nothing [ Tuple 4 4, Tuple 5 4 ]
+newGame = newGameWith config
+
+newGameWith :: GameConfig -> Maybe LocalGame
+newGameWith config' = at 0.0 <#> \now -> LocalGame.start now config' Nothing [ Tuple 4 4, Tuple 5 4 ]
+
+delayGame :: Maybe LocalGame
+delayGame = newGameWith config { time { control = Delay } }
 
 play :: Int -> Int -> Number -> LocalGame -> Maybe LocalGame
 play x y time game = at time >>= \now -> LocalGame.play (Tuple x y) now game
@@ -59,6 +65,38 @@ main = runSpecAndExitProcess [ consoleReporter ] $ describe "local game" do
   it "never has negative time" do
     (summary <$> (newGame >>= play 0 0 100000.0)) `shouldEqual`
       Just { points: 3, redo: 0, red: Milliseconds 5000.0, black: Milliseconds 60000.0 }
+
+  it "doesn't charge the delay" do
+    (_.timeLeft <$> (delayGame >>= play 0 0 2000.0 >>= play 1 0 15000.0)) `shouldEqual`
+      Just { red: Milliseconds 60000.0, black: Milliseconds 52000.0, delay: Milliseconds 5000.0 }
+
+  it "keeps the clocks when a move with a delay is undone" do
+    (_.timeLeft <$> (delayGame >>= play 0 0 15000.0 >>= undo 16000.0)) `shouldEqual`
+      Just { red: Milliseconds 50000.0, black: Milliseconds 60000.0, delay: Milliseconds 5000.0 }
+
+  it "restores the time control" do
+    let
+      restored saved = do
+        now <- at 9000.0
+        saved >>= decodeJson >>> hush >>= LocalGame.fromPersistent now
+      game = delayGame >>= play 0 0 15000.0
+      json = game <#> LocalGame.toPersistent >>> encodeJson
+      -- What was saved before there were other time controls.
+      oldJson = newGame <#> LocalGame.toPersistent >>> \persistent -> encodeJson
+        { config:
+            { size: persistent.config.size
+            , time: { total: persistent.config.time.total, increment: persistent.config.time.increment }
+            , opening: persistent.config.opening
+            }
+        , ai: persistent.ai
+        , timeLeft: persistent.timeLeft
+        , moves: persistent.moves
+        , opening: persistent.opening
+        , redo: persistent.redo
+        }
+    (_.config <$> restored json) `shouldEqual` (_.config <$> game)
+    (_.timeLeft <$> restored json) `shouldEqual` (_.timeLeft <$> game)
+    (_.config <$> restored oldJson) `shouldEqual` Just config
 
   it "rejects occupied places" do
     (newGame >>= play 4 4 1000.0) `shouldSatisfy'` isNothing

@@ -492,7 +492,7 @@ appComponent =
             let player = Field.nextPlayer $ NonEmptyList.head game.fields
             Hooks.put screenId $ OnlineGameScreen game
               { puttingTime = now
-              , timeLeft = Clocks.spend player (Instant.diff now game.puttingTime) game.timeLeft
+              , timeLeft = Clocks.nextMove game.config.time $ Clocks.spend player (Instant.diff now game.puttingTime) game.timeLeft
               , fields = OnlineGame.putPoint pos player game.fields
               }
             send $ Message.PutPointRequest game.gameId { x, y }
@@ -550,7 +550,7 @@ appComponent =
               , games
               , openGames
               , players
-              , localGame: savedLocalGame <#> \{ config, ai: aiPlayer } -> { config, withAI: isJust aiPlayer }
+              , localGame: savedLocalGame <#> \{ config, ai: aiPlayer } -> { config: LocalGame.configFromPersistent config, withAI: isJust aiPlayer }
               , shownGameId: case screen of
                   OnlineGameScreen game -> Just game.gameId
                   _ -> Nothing
