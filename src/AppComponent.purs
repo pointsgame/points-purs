@@ -11,8 +11,7 @@ import Clocks as Clocks
 import CreateGameComponent as CreateGame
 import Data.Array as Array
 import Data.DateTime.Instant as Instant
-import Data.Foldable (foldMap, for_, traverse_)
-import Data.Int (toNumber)
+import Data.Foldable (for_, traverse_)
 import Data.List.NonEmpty (NonEmptyList)
 import Data.List.NonEmpty as NonEmptyList
 import Data.Map as Map
@@ -38,6 +37,7 @@ import Halogen.HTML.Properties.ARIA as HPA
 import Halogen.Hooks as Hooks
 import Halogen.Subscription as HS
 import History as History
+import HistoryBar (historyBar)
 import Html (cls)
 import LocalGame (LocalGame, PersistentLocalGame)
 import LocalGame as LocalGame
@@ -62,6 +62,7 @@ import UsePersistentState as UsePersistentState
 import Web.Event.Event as Event
 import Web.Event.EventTarget as EET
 import Web.HTML as HTML
+import Web.HTML.HTMLInputElement as HTMLInputElement
 import Web.HTML.Location as Location
 import Web.HTML.Window as Window
 import Web.Storage.Storage (removeItem, setItem)
@@ -180,11 +181,12 @@ appComponent =
           _ -> pure Nothing
 
       -- Changes which move is shown. The game itself stays the same.
-      browseHistory offset = do
+      browseHistory :: (forall r. History.WithHistory r -> History.WithHistory r) -> Hooks.HookM m Unit
+      browseHistory change = do
         currentScreen <- Hooks.get screenId
         case currentScreen of
-          OnlineGameScreen game -> Hooks.put screenId $ OnlineGameScreen $ History.browse offset game
-          LocalGameScreen game -> putLocalGame $ History.browse offset game
+          OnlineGameScreen game -> Hooks.put screenId $ OnlineGameScreen $ change game
+          LocalGameScreen game -> putLocalGame $ change game
           _ -> pure unit
 
       playLocalGame isAllowed pos = do
@@ -282,10 +284,12 @@ appComponent =
     Hooks.useLifecycleEffect do
       subscriptionId <- Hooks.subscribe $ HS.makeEmitter \push -> do
         target <- Window.toEventTarget <$> HTML.window
-        listener <- EET.eventListener \event ->
+        listener <- EET.eventListener \event -> do
+          -- Inputs use the arrows on their own, and so does the history slider.
+          let inInput = isJust $ Event.target event >>= HTMLInputElement.fromEventTarget
           for_ (KeyboardEvent.fromEvent event) \ke -> case KeyboardEvent.key ke of
-            "ArrowLeft" -> push $ browseHistory (-1)
-            "ArrowRight" -> push $ browseHistory 1
+            "ArrowLeft" | not inInput -> push $ browseHistory (History.browse (-1))
+            "ArrowRight" | not inInput -> push $ browseHistory (History.browse 1)
             "s" | KeyboardEvent.ctrlKey ke -> do
               Event.preventDefault event
               push saveSgf
@@ -418,7 +422,6 @@ appComponent =
             , thinking: false
             , field: NonEmptyList.head game.fields
             , shownField: History.shownField game
-            , history: History.progress game
             }
           ]
         LocalGameScreen game ->
@@ -432,7 +435,6 @@ appComponent =
             , thinking: ai.thinking
             , field: NonEmptyList.head game.fields
             , shownField: History.shownField game
-            , history: History.progress game
             }
           ]
         _ -> []
@@ -499,31 +501,31 @@ appComponent =
           _ -> navigate Route.LocalGame
         SidePanel.RemoveLocalGame -> removeLocalGame
 
-      -- The controls are shown over the board when viewing the history.
-      board fields history controls pointer onClick =
-        HH.div
-          [ cls "board" ]
-          $
-            [ HH.slot _field unit fieldComponent { fields, pointer, drawSettings } \(Click pos) -> when pointer $ onClick pos ]
-              <> foldMap
-                ( \{ move, total } ->
-                    [ HH.progress [ cls "history-progress", HPA.label "Shown move", HP.max $ toNumber total, HP.value $ toNumber move ] [] ]
-                      <> controls
-                )
-                history
+      showMove move = browseHistory (History.showMove move)
 
-      continueButton =
+      board fields bar pointer onClick =
+        HH.div
+          [ cls "game" ]
+          [ HH.div
+              [ cls "board" ]
+              [ HH.slot _field unit fieldComponent { fields, pointer, drawSettings } \(Click pos) -> when pointer $ onClick pos ]
+          , bar
+          ]
+
+      continueButton :: LocalGame -> _
+      continueButton game =
         HH.button
-          [ cls "btn btn-small history-continue"
+          [ cls "btn btn-small"
           , HP.type_ HP.ButtonButton
           , HP.title "Drop all later moves and play from this position"
+          , HPA.disabled $ show $ History.isLatestShown game
           , HE.onClick $ const continueFromShown
           ]
           [ HH.text "Continue from here" ]
 
       content = case screen of
         OnlineGameScreen game ->
-          board (History.shownFields game) (History.progress game) [] (connected && OnlineGame.canPlay activePlayerId game) \pos@(Tuple x y) -> do
+          board (History.shownFields game) (historyBar (History.progress game) showMove []) (connected && OnlineGame.canPlay activePlayerId game) \pos@(Tuple x y) -> do
             now <- liftEffect Now.now
             let player = Field.nextPlayer $ NonEmptyList.head game.fields
             Hooks.put screenId $ OnlineGameScreen game
@@ -533,7 +535,7 @@ appComponent =
               }
             send $ Message.PutPointRequest game.gameId { x, y }
         LocalGameScreen game ->
-          board (History.shownFields game) (History.progress game) [ continueButton ] (not ai.thinking && LocalGame.canPlay game) \pos ->
+          board (History.shownFields game) (historyBar (History.progress game) showMove [ continueButton game ]) (not ai.thinking && LocalGame.canPlay game) \pos ->
             playLocalGame LocalGame.canPlay pos >>= followStep
         DrawSettingsScreen ->
           HH.slot _drawSettings unit DrawSettings.drawSettingsComponent { drawSettings: savedDrawSettings, darkColors, dark } \(DrawSettings.UpdateSettings settings) -> do

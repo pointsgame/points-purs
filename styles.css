@@ -60,11 +60,16 @@ button:disabled {
   white-space: nowrap;
   transition: filter 0.15s;
 
-  &:disabled {
+  &:disabled,
+  &[aria-disabled="true"] {
     opacity: 0.5;
   }
 
-  &:hover:enabled {
+  &[aria-disabled="true"] {
+    cursor: not-allowed;
+  }
+
+  &:hover:enabled:not([aria-disabled="true"]) {
     filter: brightness(0.94);
   }
 }
@@ -309,24 +314,11 @@ input[type="checkbox"] {
 }
 
 .score {
-  position: relative;
   flex-shrink: 0;
   padding: 0.1rem 0.6rem;
   border-radius: 1rem;
   background-color: var(--surface-muted);
   font-weight: 700;
-}
-
-/* The board shows an older move */
-.history-move {
-  position: absolute;
-  top: calc(100% + 0.1rem);
-  left: 50%;
-  transform: translateX(-50%);
-  color: var(--accent);
-  font-size: 0.7rem;
-  line-height: 1;
-  white-space: nowrap;
 }
 
 /* ── Menu ── */
@@ -578,11 +570,17 @@ button.roster-row {
 
 /* ── Field ── */
 
+.game {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
 /* Each theme has its own colors of the grid and points, see `BoardColors` */
 .board {
-  position: relative;
   box-sizing: border-box;
-  height: 100%;
+  flex: 1;
+  min-height: 0;
   padding: 4px;
   background-color: var(--board);
 
@@ -595,35 +593,64 @@ button.roster-row {
   }
 }
 
-/* Takes the padding of the board, so the field stays in place */
-.history-progress {
-  position: absolute;
-  inset: 0 0 auto;
-  width: 100%;
-  height: 4px;
-  border: none;
-  background-color: var(--surface-muted);
-  appearance: none;
+/* ── History ── */
 
-  &::-webkit-progress-bar {
-    background-color: var(--surface-muted);
-  }
+.history-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  padding: 0.3rem 0.5rem;
+  border-top: 1px solid var(--border);
+  background-color: var(--surface);
 
-  &::-webkit-progress-value {
-    background-color: var(--accent);
-  }
-
-  &::-moz-progress-bar {
-    background-color: var(--accent);
+  /* The board shows an older position */
+  &.is-browsing {
+    background-color: var(--accent-muted);
   }
 }
 
-/* Placed over the board, so nothing moves when it appears */
-.history-continue {
-  position: absolute;
-  top: 0.6rem;
-  right: 0.5rem;
-  box-shadow: var(--shadow);
+.history-button {
+  min-width: 2.25rem;
+  padding: 0.25rem;
+
+  /* Fast taps shouldn't zoom the page */
+  touch-action: manipulation;
+}
+
+.history-slider {
+  flex: 1 1 5rem;
+  min-width: 0;
+  max-width: 30rem;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.history-count {
+  min-width: 4rem;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+
+  .is-browsing > & {
+    color: var(--accent);
+    font-weight: 600;
+  }
+}
+
+/* Fingers need more space */
+@media (pointer: coarse) {
+  .history-bar .btn {
+    min-width: 2.5rem;
+    min-height: 2.5rem;
+  }
+
+  .history-slider {
+    flex-basis: 3rem;
+    height: 2.5rem;
+  }
 }
 
 /* ── Pages ── */
@@ -820,12 +847,6 @@ button.roster-row {
   .game-header {
     padding-bottom: 0.4rem;
     font-size: 0.85rem;
-  }
-
-  /* There is no space below the score */
-  .history-move {
-    top: auto;
-    bottom: calc(100% + 0.1rem);
   }
 }
 

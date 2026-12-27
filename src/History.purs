@@ -47,7 +47,7 @@ showMove number game =
 
 -- | Goes the given number of moves forward, or back if it's negative.
 browse :: forall r. Int -> WithHistory r -> WithHistory r
-browse offset game = showMove (Maybe.fromMaybe (lastMove game) game.shownMove + offset) game
+browse offset game = showMove ((progress game).move + offset) game
 
 -- | All positions starting with the one on the screen.
 shownFields :: forall r. WithHistory r -> NonEmptyList Field
@@ -58,6 +58,6 @@ shownFields game = Maybe.fromMaybe game.fields do
 shownField :: forall r. WithHistory r -> Field
 shownField = NonEmptyList.head <<< shownFields
 
--- | The move on the screen, if it's not the latest one.
-progress :: forall r. WithHistory r -> Maybe { move :: Int, total :: Int }
-progress game = game.shownMove <#> \move -> { move, total: lastMove game }
+-- | The number of the move on the screen out of all moves.
+progress :: forall r. WithHistory r -> { move :: Int, total :: Int }
+progress game = { move: Maybe.fromMaybe (lastMove game) game.shownMove, total: lastMove game }
