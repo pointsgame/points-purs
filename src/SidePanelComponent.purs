@@ -60,7 +60,7 @@ sidePanelComponent =
       localGame = input.localGame # foldMap \{ config, withAI } ->
         [ HH.div
             [ cls "roster-removable" ]
-            [ clickableRow input.localGameShown "" [ HH.text $ if withAI then "AI game" else "Local game" ] (configMeta config) $ raise ContinueLocalGame
+            [ clickableRow input.localGameShown "" [ HH.text $ if withAI then "AI game" else "Local game" ] (configMeta config []) $ raise ContinueLocalGame
             , HH.button
                 [ cls $ "roster-remove" <> if isJust removal.pending then " btn-confirm" else ""
                 , HP.type_ HP.ButtonButton
@@ -78,7 +78,7 @@ sidePanelComponent =
           , HH.span [ cls "roster-separator" ] [ HH.text "vs" ]
           , HH.text $ Message.displayName blackPlayer
           ]
-          (configMeta config)
+          (configMeta config [])
           (raise $ WatchGame gameId)
 
       canJoin { playerId, opponentId } = isJust input.activePlayerId
@@ -95,7 +95,7 @@ sidePanelComponent =
             Black -> "plays second"
           title = Message.displayName player <> " " <> order <> foldMap (\id -> "\nOnly " <> opponentName id <> " can join") opponentId
           name =
-            [ playerDot input.drawSettings $ unwrap color, HH.text $ Message.displayName player ]
+            [ HH.text $ Message.displayName player ]
               <> foldMap
                 ( \id ->
                     [ HH.span [ cls "roster-separator" ] [ HH.text "for" ]
@@ -103,9 +103,10 @@ sidePanelComponent =
                     ]
                 )
                 opponentId
+          meta = configMeta config [ HH.text "|", playerDot input.drawSettings $ unwrap color ]
         in
-          if canJoin openGame then clickableRow false title name (configMeta config) $ raise $ JoinGame gameId
-          else staticRow title name $ configMeta config
+          if canJoin openGame then clickableRow false title name meta $ raise $ JoinGame gameId
+          else staticRow title name meta
 
     Hooks.pure $ HH.aside
       [ cls $ "side-panel" <> if collapsed then " side-panel-collapsed" else "" ]
@@ -175,8 +176,9 @@ openingSymbol Message.Cross = "x"
 openingSymbol Message.TripleCross = "𝈛"
 openingSymbol Message.QuadrupleCross = "⁜"
 
-configMeta :: forall w i. Message.GameConfig -> Array (HH.HTML w i)
-configMeta { size, time, opening } =
+-- | The size with the opening and whatever else is given, and the time.
+configMeta :: forall w i. Message.GameConfig -> Array (HH.HTML w i) -> Array (HH.HTML w i)
+configMeta { size, time, opening } extra =
   let
     minutes = time.total / 60
     seconds = time.total `mod` 60
@@ -185,7 +187,7 @@ configMeta { size, time, opening } =
       Message.Fischer -> "+"
       Message.Delay -> "d"
   in
-    [ HH.text $ show size.width <> "x" <> show size.height <> "|" <> openingSymbol opening
-    , HH.br_
-    , HH.text $ show minutes <> ":" <> pad <> show seconds <> controlSymbol <> show time.increment
-    ]
+    [ HH.text $ show size.width <> "x" <> show size.height <> "|" <> openingSymbol opening ] <> extra <>
+      [ HH.br_
+      , HH.text $ show minutes <> ":" <> pad <> show seconds <> controlSymbol <> show time.increment
+      ]

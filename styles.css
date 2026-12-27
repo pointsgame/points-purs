@@ -542,11 +542,6 @@ button.roster-row {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-
-  .player-dot {
-    margin-right: 0.4em;
-    vertical-align: -0.1em;
-  }
 }
 
 .roster-separator {
@@ -560,6 +555,12 @@ button.roster-row {
   font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
   text-align: right;
+
+  .player-dot {
+    width: 0.6em;
+    height: 0.6em;
+    margin-left: 0.15em;
+  }
 }
 
 /* ── Field ── */
