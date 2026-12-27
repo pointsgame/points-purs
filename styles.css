@@ -175,6 +175,14 @@ input[type="checkbox"] {
   :focus-visible + span {
     outline: 2px solid var(--accent);
   }
+
+  &:has(:disabled) {
+    opacity: 0.6;
+
+    label {
+      cursor: default;
+    }
+  }
 }
 
 /* ── Layout ── */

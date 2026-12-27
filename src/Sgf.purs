@@ -19,13 +19,16 @@ import Player as Player
 posToSgf :: Field.Pos -> String
 posToSgf (Tuple x y) =
   let
-    toChar n = Maybe.fromMaybe 'a' $ fromCharCode (n + 97)
+    -- Small letters go first, then the capital ones.
+    toChar n = Maybe.fromMaybe 'a' $ fromCharCode $ if n > 25 then n + 39 else n + 97
   in
     SCU.singleton (toChar x) <> SCU.singleton (toChar y)
 
 chainToSgf :: Field.Chain -> String
 chainToSgf chain = foldMap posToSgf $ NonEmptyList.toList chain
 
+-- | The points already on the initial field, i.e. the opening, are written as
+-- | setup points rather than moves.
 fieldsToSgf :: NonEmptyList.NonEmptyList Field.Field -> String
 fieldsToSgf fields =
   let
@@ -37,12 +40,10 @@ fieldsToSgf fields =
     playerToSgf = case _ of
       Player.Red -> "W"
       Player.Black -> "B"
-    -- Moves already on the initial field, e.g. an opening. They don't capture
-    -- anything, so there are no chains to write.
-    initialEntries = map (\(Tuple pos player) -> ";" <> playerToSgf player <> "[" <> posToSgf pos <> "]")
-      $ Array.reverse
-      $ Array.fromFoldable
-      $ Field.moves initialField
+    initialMoves = Array.reverse $ Array.fromFoldable $ Field.moves initialField
+    setup player = case Array.filter (\(Tuple _ player') -> player' == player) initialMoves of
+      [] -> ""
+      moves -> "A" <> playerToSgf player <> foldMap (\(Tuple pos _) -> "[" <> posToSgf pos <> "]") moves
     moveEntries = Array.mapMaybe identity $ Array.mapWithIndex
       ( \i field ->
           if i == 0 then Maybe.Nothing
@@ -64,4 +65,6 @@ fieldsToSgf fields =
       )
       fieldsArray
   in
-    header <> String.joinWith "" (initialEntries <> moveEntries) <> ")"
+    -- The first player's points go first, so that whoever reads them in order
+    -- gets the turn right.
+    header <> setup Player.Red <> setup Player.Black <> String.joinWith "" moveEntries <> ")"

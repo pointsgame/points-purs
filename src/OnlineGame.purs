@@ -23,6 +23,7 @@ import Data.Tuple (Tuple(..))
 import Field (Field, Pos)
 import Field as Field
 import Message as Message
+import Opening as Opening
 import Player (Player(..))
 
 type OnlineGame =
@@ -35,7 +36,8 @@ type OnlineGame =
   -- | When the clocks were set the last time.
   , puttingTime :: Instant
   , timeLeft :: Clocks
-  -- | All positions starting with the current one.
+  -- | All positions starting with the current one. The last one already has the
+  -- | opening.
   , fields :: NonEmptyList Field
   , result :: Maybe Message.GameResult
   , drawOffer :: Maybe Message.Color
@@ -51,21 +53,25 @@ fromServer
   -> Maybe Message.GameResult
   -> OnlineGame
 fromServer now gameId game moves drawOffer timeLeft result =
-  { gameId
-  , config: game.config
-  , redPlayerId: game.redPlayerId
-  , blackPlayerId: game.blackPlayerId
-  , redPlayer: game.redPlayer
-  , blackPlayer: game.blackPlayer
-  , puttingTime: now
-  , timeLeft: Clocks.fromMillis timeLeft
-  , fields: Array.foldl
-      (\fields { coordinate: { x, y }, player } -> putPoint (Tuple x y) (unwrap player) fields)
-      (NonEmptyList.singleton $ Field.emptyField game.config.size.width game.config.size.height)
-      moves
-  , result
-  , drawOffer
-  }
+  let
+    -- The server sends the opening together with the moves of the players.
+    { before: openingMoves, after: gameMoves } = Array.splitAt (Opening.movesCount game.config.opening) moves
+    putMove fields { coordinate: { x, y }, player } = putPoint (Tuple x y) (unwrap player) fields
+    emptyField = Field.emptyField game.config.size.width game.config.size.height
+    initialField = NonEmptyList.head $ Array.foldl putMove (NonEmptyList.singleton emptyField) openingMoves
+  in
+    { gameId
+    , config: game.config
+    , redPlayerId: game.redPlayerId
+    , blackPlayerId: game.blackPlayerId
+    , redPlayer: game.redPlayer
+    , blackPlayer: game.blackPlayer
+    , puttingTime: now
+    , timeLeft: Clocks.fromMillis timeLeft
+    , fields: Array.foldl putMove (NonEmptyList.singleton initialField) gameMoves
+    , result
+    , drawOffer
+    }
 
 -- | Puts a point on the current position. A point that can't be put is ignored,
 -- | since our own points are put before the server confirms them.

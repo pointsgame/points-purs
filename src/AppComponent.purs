@@ -517,7 +517,7 @@ appComponent =
                 navigate Route.Home
         HomeScreen ->
           HH.slot _createGame unit CreateGame.createGameComponent { activePlayerId, openGames } case _ of
-            CreateGame.CreateGame config -> send $ Message.CreateRequest config
+            CreateGame.CreateGame config color -> send $ Message.CreateRequest config $ wrap color
             CreateGame.StartLocalGame config aiPlayer -> startLocalGame config aiPlayer
             CreateGame.CloseGame gameId -> send $ Message.CloseRequest gameId
 

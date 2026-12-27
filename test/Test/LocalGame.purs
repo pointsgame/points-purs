@@ -17,6 +17,7 @@ import LocalGame (LocalGame)
 import LocalGame as LocalGame
 import Message (GameConfig, Opening(..), TimeControl(..))
 import Player (Player(..))
+import Test.Sgf (sgfSpec)
 import Test.Spec (describe, it)
 import Test.Spec.Assertions (shouldEqual)
 import Test.Spec.Reporter.Console (consoleReporter)
@@ -57,7 +58,7 @@ summary game =
   }
 
 main :: Effect Unit
-main = runSpecAndExitProcess [ consoleReporter ] $ describe "local game" do
+main = runSpecAndExitProcess [ consoleReporter ] $ sgfSpec *> describe "local game" do
   it "spends time and adds the increment to the player who moved" do
     (summary <$> (newGame >>= play 0 0 2000.0 >>= play 1 0 5000.0)) `shouldEqual`
       Just { points: 4, redo: 0, red: Milliseconds 63000.0, black: Milliseconds 62000.0 }

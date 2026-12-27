@@ -42,6 +42,10 @@ newtype Color = Color Player.Player
 
 derive instance Newtype Color _
 
+instance EncodeJson Color where
+  encodeJson (Color Player.Red) = encodeJson "Red"
+  encodeJson (Color Player.Black) = encodeJson "Black"
+
 instance DecodeJson Color where
   decodeJson json = decodeJson json >>= case _ of
     "Red" -> pure $ wrap Player.Red
@@ -123,8 +127,9 @@ type Player = { nickname :: String, rating :: Number, deviation :: Number, volat
 displayName :: Player -> String
 displayName player = if player.bot then "🤖 " <> player.nickname else player.nickname
 
--- | Only the player with `opponentId` can join the game if it's set.
-type OpenGame = { playerId :: PlayerId, player :: Player, config :: GameConfig, opponentId :: Maybe PlayerId }
+-- | Only the player with `opponentId` can join the game if it's set. The color
+-- | is the one of the player who created the game.
+type OpenGame = { playerId :: PlayerId, player :: Player, config :: GameConfig, opponentId :: Maybe PlayerId, color :: Color }
 
 type Game = { redPlayerId :: PlayerId, blackPlayerId :: PlayerId, redPlayer :: Player, blackPlayer :: Player, config :: GameConfig }
 
@@ -188,7 +193,7 @@ data Request
   | AuthRequest String String String
   | AuthTestRequest String
   | SignOutRequest
-  | CreateRequest GameConfig
+  | CreateRequest GameConfig Color
   | CloseRequest GameId
   | JoinRequest GameId
   | SubscribeRequest GameId
@@ -211,7 +216,7 @@ instance EncodeJson Request where
   encodeJson (AuthRequest code state authCookie) = "command" := "Auth" ~> "code" := code ~> "state" := state ~> "authCookie" := authCookie ~> jsonEmptyObject
   encodeJson (AuthTestRequest name) = "command" := "AuthTest" ~> "name" := name ~> jsonEmptyObject
   encodeJson SignOutRequest = "command" := "SignOut" ~> jsonEmptyObject
-  encodeJson (CreateRequest config) = "command" := "Create" ~> "config" := config ~> jsonEmptyObject
+  encodeJson (CreateRequest config color) = "command" := "Create" ~> "config" := config ~> "color" := color ~> jsonEmptyObject
   encodeJson (CloseRequest gameId) = "command" := "Close" ~> "gameId" := gameId ~> jsonEmptyObject
   encodeJson (JoinRequest gameId) = "command" := "Join" ~> "gameId" := gameId ~> jsonEmptyObject
   encodeJson (SubscribeRequest gameId) = "command" := "Subscribe" ~> "gameId" := gameId ~> jsonEmptyObject

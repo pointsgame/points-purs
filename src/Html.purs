@@ -49,15 +49,16 @@ inputRow label control =
   HH.label [ cls "row" ] [ HH.span_ [ HH.text label ], control ]
 
 -- | A choice between a few options which are all visible. The first parameter is
--- | a unique name, the second one describes the choice.
-segmented :: forall w i a. Eq a => String -> String -> Array { value :: a, text :: String } -> a -> (a -> i) -> HH.HTML w i
-segmented name label options selected onSelect =
+-- | a unique name, the second one describes the choice, the third one disables it.
+segmented :: forall w i a. Eq a => String -> String -> Boolean -> Array { value :: a, text :: String } -> a -> (a -> i) -> HH.HTML w i
+segmented name label disabled options selected onSelect =
   HH.div [ cls "segmented", HPA.role "radiogroup", HPA.label label ] $ options <#> \{ value, text } ->
     HH.label_
       [ HH.input
           [ HP.type_ HP.InputRadio
           , HP.name name
           , HP.checked $ value == selected
+          , HP.disabled disabled
           , HE.onChange $ const $ onSelect value
           ]
       , HH.span_ [ HH.text text ]

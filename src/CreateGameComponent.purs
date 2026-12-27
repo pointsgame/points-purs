@@ -12,6 +12,7 @@ import Data.Foldable (for_)
 import Data.Int as Int
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
+import Data.Newtype (unwrap)
 import Data.Tuple (Tuple(..), fst)
 import Data.Tuple.Nested ((/\))
 import Effect.Aff.Class (class MonadAff)
@@ -33,7 +34,8 @@ type Input =
   }
 
 data Output
-  = CreateGame Message.GameConfig
+  -- | An online game where we play for the given side.
+  = CreateGame Message.GameConfig Player
   -- | A game on this device. The AI plays for the given side.
   | StartLocalGame Message.GameConfig (Maybe Player)
   | CloseGame Message.GameId
@@ -146,6 +148,9 @@ createGameComponent =
       form = case waitingGame of
         Just (Tuple _ openGame) -> fromConfig openGame.config
         Nothing -> ownForm
+      player = case waitingGame of
+        Just (Tuple _ openGame) -> unwrap openGame.color
+        Nothing -> humanPlayer
       disabled = not $ isNothing waitingGame
 
       submit output = case _ of
@@ -180,7 +185,7 @@ createGameComponent =
 
       action = case opponent, waitingGame of
         Online, Just waiting -> button "" false "Cancel game" $ Hooks.raise outputToken $ CloseGame $ fst waiting
-        Online, Nothing -> button "btn-primary" (not signedIn) "Create game" $ submit CreateGame $ toConfig form >>= longEnough
+        Online, Nothing -> button "btn-primary" (not signedIn) "Create game" $ submit (\config -> CreateGame config humanPlayer) $ toConfig form >>= longEnough
         AI, _ -> button "btn-primary" false "Start game"
           $ submit (\config -> StartLocalGame config $ Just $ Player.nextPlayer humanPlayer)
           $ toConfig form
@@ -188,7 +193,7 @@ createGameComponent =
 
     Hooks.pure $ page
       [ card "create-game" (if disabled then "Waiting for an opponent…" else "New game") $
-          [ segmented "opponent" "Opponent"
+          [ segmented "opponent" "Opponent" false
               [ { value: Online, text: "Online" }
               , { value: AI, text: "Against AI" }
               , { value: Local, text: "On one device" }
@@ -233,16 +238,16 @@ createGameComponent =
               ]
           ]
             <>
-              ( if opponent /= AI then []
+              ( if opponent == Local then []
                 else
                   [ HH.div
                       [ cls "row" ]
                       [ HH.span_ [ HH.text "You play" ]
-                      , segmented "human-player" "You play"
+                      , segmented "human-player" "You play" disabled
                           [ { value: Red, text: "First" }
                           , { value: Black, text: "Second" }
                           ]
-                          humanPlayer
+                          player
                           $ Hooks.put humanPlayerId
                       ]
                   ]

@@ -11,7 +11,7 @@ import Data.Foldable (elem, foldMap)
 import Data.Int (round)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), isJust, isNothing, maybe)
-import Data.Newtype (wrap)
+import Data.Newtype (unwrap, wrap)
 import Data.Number.Format (fixed, toStringWith)
 import Data.Ord.Down (Down(..))
 import Data.Tuple (Tuple(..), snd)
@@ -25,6 +25,7 @@ import Halogen.HTML.Properties.ARIA as HPA
 import Halogen.Hooks as Hooks
 import Html (cls)
 import Message as Message
+import Player (Player(..))
 import UseConfirmation (useConfirmation)
 
 data Output
@@ -84,9 +85,12 @@ sidePanelComponent =
       -- Only online players are known.
       opponentName opponentId = maybe "another player" Message.displayName $ Map.lookup opponentId input.players
 
-      openGames = Map.toUnfoldableUnordered input.openGames <#> \(Tuple gameId openGame@{ player, config, opponentId }) ->
+      openGames = Map.toUnfoldableUnordered input.openGames <#> \(Tuple gameId openGame@{ player, config, opponentId, color }) ->
         let
-          title = opponentId # foldMap \id -> "Only " <> opponentName id <> " can join"
+          order = case unwrap color of
+            Red -> "plays first"
+            Black -> "plays second"
+          title = Message.displayName player <> " " <> order <> foldMap (\id -> "\nOnly " <> opponentName id <> " can join") opponentId
           name =
             [ HH.text $ Message.displayName player ]
               <> foldMap
@@ -96,9 +100,11 @@ sidePanelComponent =
                     ]
                 )
                 opponentId
+          -- Moving first is the default.
+          meta = configMeta config <> if unwrap color == Black then [ HH.br_, HH.text order ] else []
         in
-          if canJoin openGame then clickableRow false title name (configMeta config) $ raise $ JoinGame gameId
-          else staticRow title name $ configMeta config
+          if canJoin openGame then clickableRow false title name meta $ raise $ JoinGame gameId
+          else staticRow title name meta
 
     Hooks.pure $ HH.aside
       [ cls $ "side-panel" <> if collapsed then " side-panel-collapsed" else "" ]

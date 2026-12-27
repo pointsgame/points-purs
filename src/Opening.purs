@@ -3,6 +3,7 @@
 module Opening
   ( fits
   , moves
+  , movesCount
   ) where
 
 import Prelude
@@ -41,6 +42,12 @@ moves :: Opening -> Int -> Int -> Effect (Array (Tuple Int Int))
 moves Cross = cross
 moves TripleCross = tripleCross
 moves QuadrupleCross = quadrupleCross
+
+-- | The number of moves in the opening.
+movesCount :: Opening -> Int
+movesCount Cross = 4
+movesCount TripleCross = 8
+movesCount QuadrupleCross = 16
 
 -- | Picks a random offset for a pattern of the given size placed on a field of
 -- | the given size. The offset deviates from the center by at most a sixth of
