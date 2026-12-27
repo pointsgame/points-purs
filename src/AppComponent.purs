@@ -557,6 +557,7 @@ appComponent =
               , localGameShown: case screen of
                   LocalGameScreen _ -> true
                   _ -> false
+              , drawSettings
               }
               handleSidePanel
           , HH.main [ cls "main-area" ] [ content ]

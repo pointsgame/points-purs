@@ -26,6 +26,8 @@ import Halogen.Hooks as Hooks
 import Html (cls)
 import Message as Message
 import Player (Player(..))
+import PlayerDot (playerDot)
+import Render (DrawSettings)
 import UseConfirmation (useConfirmation)
 
 data Output
@@ -44,6 +46,7 @@ type Input =
   -- | What is shown now.
   , shownGameId :: Maybe Message.GameId
   , localGameShown :: Boolean
+  , drawSettings :: DrawSettings
   }
 
 sidePanelComponent :: forall query m. MonadAff m => H.Component query Input Output m
@@ -92,7 +95,7 @@ sidePanelComponent =
             Black -> "plays second"
           title = Message.displayName player <> " " <> order <> foldMap (\id -> "\nOnly " <> opponentName id <> " can join") opponentId
           name =
-            [ HH.text $ Message.displayName player ]
+            [ playerDot input.drawSettings $ unwrap color, HH.text $ Message.displayName player ]
               <> foldMap
                 ( \id ->
                     [ HH.span [ cls "roster-separator" ] [ HH.text "for" ]
@@ -100,11 +103,9 @@ sidePanelComponent =
                     ]
                 )
                 opponentId
-          -- Moving first is the default.
-          meta = configMeta config <> if unwrap color == Black then [ HH.br_, HH.text order ] else []
         in
-          if canJoin openGame then clickableRow false title name meta $ raise $ JoinGame gameId
-          else staticRow title name meta
+          if canJoin openGame then clickableRow false title name (configMeta config) $ raise $ JoinGame gameId
+          else staticRow title name $ configMeta config
 
     Hooks.pure $ HH.aside
       [ cls $ "side-panel" <> if collapsed then " side-panel-collapsed" else "" ]

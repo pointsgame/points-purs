@@ -15,11 +15,10 @@ import Data.Number.Format as NumberFormat
 import Field (Field)
 import Field as Field
 import Halogen.HTML as HH
-import Halogen.Svg.Attributes as SA
-import Halogen.Svg.Elements as SE
 import Html (cls)
 import Player (Player(..))
-import Render (DrawSettings, playerColor)
+import PlayerDot (playerDot)
+import Render (DrawSettings)
 
 type GameHeader =
   { gameId :: String
@@ -47,9 +46,6 @@ gameHeader drawSettings game =
         active = not game.finished && player == Field.nextPlayer game.field
       in
         HH.div [ cls "clock" ] [ if active then countdown clockId game.timeLeft.delay time else idleCountdown time ]
-    dot player = SE.svg
-      [ SA.classes [ HH.ClassName "player-dot" ], SA.viewBox 0.0 0.0 10.0 10.0 ]
-      [ SE.circle [ SA.cx 5.0, SA.cy 5.0, SA.r 4.0, SA.fill $ SA.Named $ playerColor drawSettings player ] ]
     name player text =
       let
         element = case game.winner of
@@ -63,10 +59,10 @@ gameHeader drawSettings game =
     HH.div
       [ cls "game-header" ]
       [ clock Red "red" game.timeLeft.red
-      , dot Red
+      , playerDot drawSettings Red
       , name Red game.redName
       , HH.div [ cls "score" ] [ HH.text $ show (Field.scoreRed game.field) <> " : " <> show (Field.scoreBlack game.field) ]
       , name Black game.blackName
-      , dot Black
+      , playerDot drawSettings Black
       , clock Black "black" game.timeLeft.black
       ]
