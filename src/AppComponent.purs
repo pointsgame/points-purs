@@ -11,7 +11,8 @@ import Clocks as Clocks
 import CreateGameComponent as CreateGame
 import Data.Array as Array
 import Data.DateTime.Instant as Instant
-import Data.Foldable (for_, traverse_)
+import Data.Foldable (foldMap, for_, traverse_)
+import Data.Int (toNumber)
 import Data.List.NonEmpty (NonEmptyList)
 import Data.List.NonEmpty as NonEmptyList
 import Data.Map as Map
@@ -36,6 +37,7 @@ import Halogen.HTML.Properties as HP
 import Halogen.HTML.Properties.ARIA as HPA
 import Halogen.Hooks as Hooks
 import Halogen.Subscription as HS
+import History as History
 import Html (cls)
 import LocalGame (LocalGame, PersistentLocalGame)
 import LocalGame as LocalGame
@@ -177,6 +179,14 @@ appComponent =
             pure $ Just { from: NonEmptyList.head game.fields, to: NonEmptyList.head newGame.fields }
           _ -> pure Nothing
 
+      -- Changes which move is shown. The game itself stays the same.
+      browseHistory offset = do
+        currentScreen <- Hooks.get screenId
+        case currentScreen of
+          OnlineGameScreen game -> Hooks.put screenId $ OnlineGameScreen $ History.browse offset game
+          LocalGameScreen game -> putLocalGame $ History.browse offset game
+          _ -> pure unit
+
       playLocalGame isAllowed pos = do
         step <- updateLocalGame \now game -> if isAllowed game then LocalGame.play pos now game else Nothing
         when (isJust step) $ liftEffect playMoveSound
@@ -195,6 +205,12 @@ appComponent =
       followStep = traverse_ \step -> do
         ai.update step
         requestAIMove
+
+      -- A move the AI is choosing isn't needed anymore.
+      continueFromShown = do
+        step <- updateLocalGame LocalGame.continueFromShown
+        when (isJust step) ai.stop
+        followStep step
 
       showLocalGame game = do
         ai.stop
@@ -264,17 +280,12 @@ appComponent =
           _ -> pure unit
 
     Hooks.useLifecycleEffect do
-      let
-        -- Runs an action that changes the position unless the AI is thinking.
-        unlessThinking action = do
-          thinking <- ai.isThinking
-          unless thinking action
       subscriptionId <- Hooks.subscribe $ HS.makeEmitter \push -> do
         target <- Window.toEventTarget <$> HTML.window
         listener <- EET.eventListener \event ->
           for_ (KeyboardEvent.fromEvent event) \ke -> case KeyboardEvent.key ke of
-            "ArrowLeft" -> push $ unlessThinking $ updateLocalGame LocalGame.undo >>= followStep
-            "ArrowRight" -> push $ unlessThinking $ updateLocalGame LocalGame.redo >>= followStep
+            "ArrowLeft" -> push $ browseHistory (-1)
+            "ArrowRight" -> push $ browseHistory 1
             "s" | KeyboardEvent.ctrlKey ke -> do
               Event.preventDefault event
               push saveSgf
@@ -307,7 +318,11 @@ appComponent =
           if Just gameId == watchingGameId then do
             -- The time by our clock, since the server's one might differ.
             now <- liftEffect Now.now
-            Hooks.put screenId $ OnlineGameScreen $ OnlineGame.fromServer now gameId game moves drawOffer timeLeft result
+            let newGame = OnlineGame.fromServer now gameId game moves drawOffer timeLeft result
+            -- After a reconnection the same move stays on the screen.
+            Hooks.modify_ screenId \oldScreen -> OnlineGameScreen case oldScreen of
+              OnlineGameScreen { gameId: oldGameId, shownMove: Just move } | oldGameId == gameId -> History.showMove move newGame
+              _ -> newGame
             liftEffect $ Route.push $ Route.Game gameId
           else
             liftEffect $ Console.warn $ "Unexpected init game id " <> gameId
@@ -402,6 +417,8 @@ appComponent =
             , winner: OnlineGame.winner game
             , thinking: false
             , field: NonEmptyList.head game.fields
+            , shownField: History.shownField game
+            , history: History.progress game
             }
           ]
         LocalGameScreen game ->
@@ -414,6 +431,8 @@ appComponent =
             , winner: Nothing
             , thinking: ai.thinking
             , field: NonEmptyList.head game.fields
+            , shownField: History.shownField game
+            , history: History.progress game
             }
           ]
         _ -> []
@@ -480,14 +499,31 @@ appComponent =
           _ -> navigate Route.LocalGame
         SidePanel.RemoveLocalGame -> removeLocalGame
 
-      board fields pointer onClick =
+      -- The controls are shown over the board when viewing the history.
+      board fields history controls pointer onClick =
         HH.div
           [ cls "board" ]
-          [ HH.slot _field unit fieldComponent { fields, pointer, drawSettings } \(Click pos) -> when pointer $ onClick pos ]
+          $
+            [ HH.slot _field unit fieldComponent { fields, pointer, drawSettings } \(Click pos) -> when pointer $ onClick pos ]
+              <> foldMap
+                ( \{ move, total } ->
+                    [ HH.progress [ cls "history-progress", HPA.label "Shown move", HP.max $ toNumber total, HP.value $ toNumber move ] [] ]
+                      <> controls
+                )
+                history
+
+      continueButton =
+        HH.button
+          [ cls "btn btn-small history-continue"
+          , HP.type_ HP.ButtonButton
+          , HP.title "Drop all later moves and play from this position"
+          , HE.onClick $ const continueFromShown
+          ]
+          [ HH.text "Continue from here" ]
 
       content = case screen of
         OnlineGameScreen game ->
-          board game.fields (connected && OnlineGame.canPlay activePlayerId game) \pos@(Tuple x y) -> do
+          board (History.shownFields game) (History.progress game) [] (connected && OnlineGame.canPlay activePlayerId game) \pos@(Tuple x y) -> do
             now <- liftEffect Now.now
             let player = Field.nextPlayer $ NonEmptyList.head game.fields
             Hooks.put screenId $ OnlineGameScreen game
@@ -497,8 +533,8 @@ appComponent =
               }
             send $ Message.PutPointRequest game.gameId { x, y }
         LocalGameScreen game ->
-          board game.fields (not ai.thinking && not (LocalGame.isAITurn game)) \pos ->
-            playLocalGame (not <<< LocalGame.isAITurn) pos >>= followStep
+          board (History.shownFields game) (History.progress game) [ continueButton ] (not ai.thinking && LocalGame.canPlay game) \pos ->
+            playLocalGame LocalGame.canPlay pos >>= followStep
         DrawSettingsScreen ->
           HH.slot _drawSettings unit DrawSettings.drawSettingsComponent { drawSettings: savedDrawSettings, darkColors, dark } \(DrawSettings.UpdateSettings settings) -> do
             UsePersistentState.put drawSettingsKey drawSettingsId settings.drawSettings

@@ -13,10 +13,12 @@ import Data.Time.Duration (Milliseconds(..))
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
 import Field as Field
+import History as History
 import LocalGame (LocalGame)
 import LocalGame as LocalGame
 import Message (GameConfig, Opening(..), TimeControl(..))
 import Player (Player(..))
+import Test.OnlineGame (onlineGameSpec)
 import Test.Sgf (sgfSpec)
 import Test.Spec (describe, it)
 import Test.Spec.Assertions (shouldEqual)
@@ -42,37 +44,35 @@ delayGame = newGameWith config { time { control = Delay } }
 play :: Int -> Int -> Number -> LocalGame -> Maybe LocalGame
 play x y time game = at time >>= \now -> LocalGame.play (Tuple x y) now game
 
-undo :: Number -> LocalGame -> Maybe LocalGame
-undo time game = at time >>= \now -> LocalGame.undo now game
+-- | Takes back the given number of moves.
+takeBack :: Int -> Number -> LocalGame -> Maybe LocalGame
+takeBack count time game = at time >>= \now -> LocalGame.continueFromShown now $ History.browse (-count) game
 
-redo :: Number -> LocalGame -> Maybe LocalGame
-redo time game = at time >>= \now -> LocalGame.redo now game
-
--- | The number of points on the field, the number of moves to redo and the clocks.
-summary :: LocalGame -> { points :: Int, redo :: Int, red :: Milliseconds, black :: Milliseconds }
+-- | The number of points on the field, the shown move and the clocks.
+summary :: LocalGame -> { points :: Int, shown :: Maybe Int, red :: Milliseconds, black :: Milliseconds }
 summary game =
   { points: List.length $ Field.moves $ NonEmptyList.head game.fields
-  , redo: List.length game.redoFields
+  , shown: game.shownMove
   , red: game.timeLeft.red
   , black: game.timeLeft.black
   }
 
 main :: Effect Unit
-main = runSpecAndExitProcess [ consoleReporter ] $ sgfSpec *> describe "local game" do
+main = runSpecAndExitProcess [ consoleReporter ] $ sgfSpec *> onlineGameSpec *> describe "local game" do
   it "spends time and adds the increment to the player who moved" do
     (summary <$> (newGame >>= play 0 0 2000.0 >>= play 1 0 5000.0)) `shouldEqual`
-      Just { points: 4, redo: 0, red: Milliseconds 63000.0, black: Milliseconds 62000.0 }
+      Just { points: 4, shown: Nothing, red: Milliseconds 63000.0, black: Milliseconds 62000.0 }
 
   it "never has negative time" do
     (summary <$> (newGame >>= play 0 0 100000.0)) `shouldEqual`
-      Just { points: 3, redo: 0, red: Milliseconds 5000.0, black: Milliseconds 60000.0 }
+      Just { points: 3, shown: Nothing, red: Milliseconds 5000.0, black: Milliseconds 60000.0 }
 
   it "doesn't charge the delay" do
     (_.timeLeft <$> (delayGame >>= play 0 0 2000.0 >>= play 1 0 15000.0)) `shouldEqual`
       Just { red: Milliseconds 60000.0, black: Milliseconds 52000.0, delay: Milliseconds 5000.0 }
 
-  it "keeps the clocks when a move with a delay is undone" do
-    (_.timeLeft <$> (delayGame >>= play 0 0 15000.0 >>= undo 16000.0)) `shouldEqual`
+  it "keeps the clocks when a move with a delay is taken back" do
+    (_.timeLeft <$> (delayGame >>= play 0 0 15000.0 >>= takeBack 1 16000.0)) `shouldEqual`
       Just { red: Milliseconds 50000.0, black: Milliseconds 60000.0, delay: Milliseconds 5000.0 }
 
   it "restores the time control" do
@@ -102,49 +102,50 @@ main = runSpecAndExitProcess [ consoleReporter ] $ sgfSpec *> describe "local ga
   it "rejects occupied places" do
     (newGame >>= play 4 4 1000.0) `shouldSatisfy'` isNothing
 
-  it "undoes a move with its increment" do
-    (summary <$> (newGame >>= play 0 0 2000.0 >>= undo 3000.0)) `shouldEqual`
-      Just { points: 2, redo: 1, red: Milliseconds 58000.0, black: Milliseconds 60000.0 }
+  it "takes back moves with their increments" do
+    (summary <$> (newGame >>= play 0 0 2000.0 >>= takeBack 1 3000.0)) `shouldEqual`
+      Just { points: 2, shown: Nothing, red: Milliseconds 58000.0, black: Milliseconds 60000.0 }
+    (summary <$> (newGame >>= play 0 0 2000.0 >>= play 1 0 5000.0 >>= play 2 0 6000.0 >>= takeBack 2 7000.0)) `shouldEqual`
+      Just { points: 3, shown: Nothing, red: Milliseconds 62000.0, black: Milliseconds 57000.0 }
 
-  it "doesn't undo the opening" do
-    (newGame >>= undo 1000.0) `shouldSatisfy'` isNothing
+  it "doesn't take back the opening" do
+    (newGame >>= takeBack 1 1000.0) `shouldSatisfy'` isNothing
 
-  it "redoes moves in order" do
-    let game = newGame >>= play 0 0 0.0 >>= play 1 0 0.0
-    (NonEmptyList.head <<< _.fields <$> (game >>= undo 0.0 >>= undo 0.0 >>= redo 0.0 >>= redo 0.0) <#> Field.moves)
-      `shouldEqual` (NonEmptyList.head <<< _.fields <$> game <#> Field.moves)
+  it "has nothing to drop on the latest move" do
+    (newGame >>= play 0 0 0.0 >>= takeBack 0 0.0) `shouldSatisfy'` isNothing
 
-  it "forgets undone moves after a new one" do
-    (summary <$> (newGame >>= play 0 0 0.0 >>= undo 0.0 >>= play 1 1 0.0) <#> _.redo) `shouldEqual` Just 0
+  it "isn't changed by viewing its history" do
+    let game = newGame >>= play 0 0 2000.0 >>= play 1 0 5000.0
+    (summary <<< History.browse (-2) <$> game) `shouldEqual` (summary >>> _ { shown = Just 0 } <$> game)
 
-  it "undoes and redoes moves together with the answers of the AI" do
-    let
-      -- The human plays first, and the last move isn't answered yet.
-      game = newGame <#> _ { ai = Just Black } >>= play 0 0 0.0 >>= play 1 0 0.0 >>= play 2 0 0.0 >>= play 3 0 0.0 >>= play 4 0 0.0
-      points steps = _.points <<< summary <$> (game >>= steps)
-    points (undo 0.0) `shouldEqual` Just 6
-    points (undo 0.0 >=> undo 0.0) `shouldEqual` Just 4
-    points (undo 0.0 >=> undo 0.0 >=> redo 0.0) `shouldEqual` Just 6
-    points (undo 0.0 >=> redo 0.0) `shouldEqual` Just 7
-    (LocalGame.isAITurn <$> (game >>= undo 0.0 >>= redo 0.0)) `shouldEqual` Just true
+  it "allows a human to play only on the latest move in their turn" do
+    let game = newGame <#> _ { ai = Just Black } >>= play 0 0 0.0 >>= play 1 0 0.0
+    (LocalGame.canPlay <$> game) `shouldEqual` Just true
+    (LocalGame.canPlay <<< History.browse (-2) <$> game) `shouldEqual` Just false
+    (LocalGame.canPlay <$> (game >>= play 2 0 0.0)) `shouldEqual` Just false
 
-  it "doesn't undo the first move of the AI" do
-    let game = newGame <#> _ { ai = Just Red } >>= play 0 0 0.0
-    (game >>= undo 0.0) `shouldSatisfy'` isNothing
+  it "keeps the shown move when the AI answers" do
+    let game = newGame <#> _ { ai = Just Black } >>= play 0 0 0.0 <#> History.browse (-1) >>= play 1 0 0.0
+    (_.shown <<< summary <$> game) `shouldEqual` Just (Just 0)
+    (History.lastMove <$> game) `shouldEqual` Just 2
+
+  it "can be continued when it's the turn of the AI" do
+    let game = newGame <#> _ { ai = Just Black } >>= play 0 0 0.0 >>= play 1 0 0.0 >>= takeBack 1 0.0
+    (LocalGame.isAITurn <$> game) `shouldEqual` Just true
 
   it "is restored from json with its history" do
     let
-      -- 2 moves are taken back.
-      game = newGame <#> _ { ai = Just Black } >>= play 0 0 1000.0 >>= play 1 0 2000.0 >>= play 2 0 3000.0 >>= play 3 0 3000.0 >>= undo 3000.0
+      -- 2 moves after the shown one.
+      game = newGame <#> _ { ai = Just Black } >>= play 0 0 1000.0 >>= play 1 0 2000.0 >>= play 2 0 3000.0 >>= play 3 0 3000.0 <#> History.browse (-2)
       restored = do
         persistent <- game <#> LocalGame.toPersistent >>> encodeJson
         now <- at 9000.0
         hush (decodeJson persistent) >>= LocalGame.fromPersistent now
     (summary <$> restored) `shouldEqual` (summary <$> game)
-    (summary <$> restored <#> _.redo) `shouldEqual` Just 2
+    (_.shownMove <$> restored) `shouldEqual` Just (Just 2)
+    (History.lastMove <$> restored) `shouldEqual` Just 4
     (_.ai <$> restored) `shouldEqual` Just (Just Black)
-    (summary <$> (restored >>= undo 9000.0) <#> _.points) `shouldEqual` Just 2
-    (restored >>= undo 9000.0 >>= undo 9000.0) `shouldSatisfy'` isNothing
+    (_.points <<< summary <$> (restored >>= takeBack 2 9000.0)) `shouldEqual` Just 2
   where
   -- Games can't be shown.
   shouldSatisfy' value predicate = predicate value `shouldEqual` true

@@ -5,14 +5,14 @@ module LocalGame
   , PersistentConfig
   , PersistentLocalGame
   , PersistentMove
+  , canPlay
   , configFromPersistent
+  , continueFromShown
   , fromPersistent
   , isAITurn
   , play
-  , redo
   , start
   , toPersistent
-  , undo
   ) where
 
 import Prelude
@@ -22,7 +22,7 @@ import Clocks as Clocks
 import Data.Array as Array
 import Data.DateTime.Instant (Instant)
 import Data.DateTime.Instant as Instant
-import Data.List (List(..))
+import Data.Foldable (foldl)
 import Data.List as List
 import Data.List.NonEmpty (NonEmptyList)
 import Data.List.NonEmpty as NonEmptyList
@@ -33,6 +33,7 @@ import Data.Traversable (traverse)
 import Data.Tuple (Tuple(..))
 import Field (Field, Pos)
 import Field as Field
+import History as History
 import Message (GameConfig)
 import Message as Message
 import Player (Player(..))
@@ -44,10 +45,12 @@ type LocalGame =
   -- | When the clocks were set the last time.
   , puttingTime :: Instant
   , timeLeft :: Clocks
-  -- | All positions starting with the current one.
+  -- | All positions starting with the current one. The last one already has the
+  -- | opening.
   , fields :: NonEmptyList Field
-  -- | The undone positions starting with the one to redo next.
-  , redoFields :: List Field
+  -- | The number of the move which is shown instead of the latest one. New moves
+  -- | don't change it.
+  , shownMove :: Maybe Int
   }
 
 -- | Games saved before other time controls appeared don't have one.
@@ -60,11 +63,11 @@ type PersistentConfig =
 -- | A single placed point in a form that can be persisted.
 type PersistentMove = { x :: Int, y :: Int, player :: String }
 
--- | A local game in a form that can be persisted. The whole undo/redo history
--- | is captured by the deepest field's move sequence (replayed against the
--- | field size from `config`) together with the number of opening moves, which
--- | make the initial field and can't be undone, and the number of moves
--- | currently undone.
+-- | A local game in a form that can be persisted. All positions are captured by
+-- | the move sequence of the latest one (replayed against the field size from
+-- | `config`) together with the number of opening moves, which make the initial
+-- | field. `redo` is the number of moves after the shown one. It's called so
+-- | since these moves used to be undone.
 type PersistentLocalGame =
   { config :: PersistentConfig
   , ai :: Maybe String
@@ -86,53 +89,42 @@ start now config ai openingMoves =
       (\field pos -> Maybe.fromMaybe field $ Field.putNextPoint pos field)
       (Field.emptyField config.size.width config.size.height)
       openingMoves
-  , redoFields: Nil
+  , shownMove: Nothing
   }
 
 isAITurn :: LocalGame -> Boolean
 isAITurn game = game.ai == Just (Field.nextPlayer $ NonEmptyList.head game.fields)
 
--- | Switches to the position after a move of the current player.
-advance :: Instant -> Field -> List Field -> LocalGame -> LocalGame
-advance now field redoFields game =
-  let
-    player = Field.nextPlayer $ NonEmptyList.head game.fields
-  in
-    game
-      { puttingTime = now
-      , timeLeft = Clocks.completeMove game.config.time player (Instant.diff now game.puttingTime) game.timeLeft
-      , fields = NonEmptyList.cons field game.fields
-      , redoFields = redoFields
-      }
+-- | Whether a human can put a point now. It's possible only when the latest
+-- | position is shown.
+canPlay :: LocalGame -> Boolean
+canPlay game = History.isLatestShown game && not (isAITurn game)
 
 -- | Puts a point of the current player, if it's allowed.
 play :: Pos -> Instant -> LocalGame -> Maybe LocalGame
-play pos now game = Field.putNextPoint pos (NonEmptyList.head game.fields) <#> \field -> advance now field Nil game
+play pos now game =
+  let
+    currentField = NonEmptyList.head game.fields
+  in
+    Field.putNextPoint pos currentField <#> \field -> game
+      { puttingTime = now
+      , timeLeft = Clocks.completeMove game.config.time (Field.nextPlayer currentField) (Instant.diff now game.puttingTime) game.timeLeft
+      , fields = NonEmptyList.cons field game.fields
+      }
 
--- | Takes back the last move. In a game with the AI its moves are taken back
--- | together with the ones they answer, so it's always the turn of a human
--- | afterwards.
-undo :: Instant -> LocalGame -> Maybe LocalGame
-undo now game = undoMove now game >>= \newGame -> if isAITurn newGame then undo now newGame else Just newGame
-
-undoMove :: Instant -> LocalGame -> Maybe LocalGame
-undoMove now game = case NonEmptyList.uncons game.fields of
-  { head: field, tail: Cons previousField rest } -> Just game
-    { puttingTime = now
-    , timeLeft = Clocks.takeIncrement game.config.time (Field.nextPlayer previousField) game.timeLeft
-    , fields = NonEmptyList.cons' previousField rest
-    , redoFields = Cons field game.redoFields
-    }
-  _ -> Nothing
-
--- | The opposite of `undo`. It's the turn of the AI afterwards if its answer
--- | isn't known.
-redo :: Instant -> LocalGame -> Maybe LocalGame
-redo now game = redoMove now game <#> \newGame ->
-  if isAITurn newGame then Maybe.fromMaybe newGame $ redo now newGame else newGame
-
-redoMove :: Instant -> LocalGame -> Maybe LocalGame
-redoMove now game = List.uncons game.redoFields <#> \{ head: field, tail: rest } -> advance now field rest game
+-- | Drops all moves after the shown one, so the game goes on from there.
+continueFromShown :: Instant -> LocalGame -> Maybe LocalGame
+continueFromShown now game = game.shownMove <#> \move ->
+  let
+    -- The positions where the dropped moves were made.
+    positions = List.take (History.lastMove game - move) $ NonEmptyList.tail game.fields
+  in
+    game
+      { puttingTime = now
+      , timeLeft = foldl (\timeLeft field -> Clocks.takeIncrement game.config.time (Field.nextPlayer field) timeLeft) game.timeLeft positions
+      , fields = History.shownFields game
+      , shownMove = Nothing
+      }
 
 encodePlayer :: Player -> String
 encodePlayer Red = "Red"
@@ -153,10 +145,9 @@ toPersistent game =
         $ Array.reverse
         $ Array.fromFoldable
         $ Field.moves
-        $ Maybe.fromMaybe (NonEmptyList.head game.fields)
-        $ List.last game.redoFields
+        $ NonEmptyList.head game.fields
   , opening: Just $ List.length $ Field.moves $ NonEmptyList.last game.fields
-  , redo: List.length game.redoFields
+  , redo: Maybe.maybe 0 (History.lastMove game - _) game.shownMove
   }
 
 configFromPersistent :: PersistentConfig -> GameConfig
@@ -172,19 +163,17 @@ fromPersistent now persistent = do
     initialField = Array.foldl (\field move -> Maybe.fromMaybe field $ putMove field move)
       (Field.emptyField persistent.config.size.width persistent.config.size.height)
       openingMoves
-    allFields = Array.foldl
-      ( \fields move ->
-          Maybe.maybe fields (_ `NonEmptyList.cons` fields) $ putMove (NonEmptyList.head fields) move
+    fields = Array.foldl
+      ( \acc move ->
+          Maybe.maybe acc (_ `NonEmptyList.cons` acc) $ putMove (NonEmptyList.head acc) move
       )
       (NonEmptyList.singleton initialField)
       gameMoves
-    redoCount = clamp 0 (NonEmptyList.length allFields - 1) persistent.redo
-  fields <- NonEmptyList.fromList $ NonEmptyList.drop redoCount allFields
-  pure
+  pure $ History.browse (-(max 0 persistent.redo))
     { config
     , ai: persistent.ai >>= decodePlayer
     , puttingTime: now
     , timeLeft: Clocks.nextMove config.time { red: wrap persistent.timeLeft.red, black: wrap persistent.timeLeft.black }
     , fields
-    , redoFields: List.reverse $ NonEmptyList.take redoCount allFields
+    , shownMove: Nothing
     }

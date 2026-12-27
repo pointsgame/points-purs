@@ -36,9 +36,9 @@ type Step = { from :: Field, to :: Field }
 -- | All actions read the state when they are run, so it's fine to keep them
 -- | between renders.
 type AI m =
-  { -- | The position must not be changed while the AI is thinking.
+  { -- | The position must not be changed while the AI is thinking, unless it's
+    -- | stopped.
     thinking :: Boolean
-  , isThinking :: Hooks.HookM m Boolean
   -- | Forgets the requested move.
   , stop :: Hooks.HookM m Unit
   -- | Another game is shown.
@@ -105,7 +105,7 @@ useAI makeMove = Hooks.do
     handleResponse = case _ of
       Right (AIWorker.AnalyzeResponse moves) -> do
         -- The position can't change while the AI is thinking since moves are
-        -- blocked, so a still-set thinking flag means the response is for
+        -- blocked and dropping them stops the AI, so a still-set thinking flag means the response is for
         -- the current position and the move can be applied as is, unless it
         -- was requested before and another one is awaited.
         pending <- liftEffect $ Ref.modify (_ - 1) analysesRef
@@ -121,7 +121,6 @@ useAI makeMove = Hooks.do
 
   Hooks.pure
     { thinking
-    , isThinking: Hooks.get thinkingId
     , stop: Hooks.put thinkingId false
     , sync
     , update

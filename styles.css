@@ -309,11 +309,24 @@ input[type="checkbox"] {
 }
 
 .score {
+  position: relative;
   flex-shrink: 0;
   padding: 0.1rem 0.6rem;
   border-radius: 1rem;
   background-color: var(--surface-muted);
   font-weight: 700;
+}
+
+/* The board shows an older move */
+.history-move {
+  position: absolute;
+  top: calc(100% + 0.1rem);
+  left: 50%;
+  transform: translateX(-50%);
+  color: var(--accent);
+  font-size: 0.7rem;
+  line-height: 1;
+  white-space: nowrap;
 }
 
 /* ── Menu ── */
@@ -567,6 +580,7 @@ button.roster-row {
 
 /* Each theme has its own colors of the grid and points, see `BoardColors` */
 .board {
+  position: relative;
   box-sizing: border-box;
   height: 100%;
   padding: 4px;
@@ -579,6 +593,37 @@ button.roster-row {
     image-rendering: pixelated;
     image-rendering: crisp-edges;
   }
+}
+
+/* Takes the padding of the board, so the field stays in place */
+.history-progress {
+  position: absolute;
+  inset: 0 0 auto;
+  width: 100%;
+  height: 4px;
+  border: none;
+  background-color: var(--surface-muted);
+  appearance: none;
+
+  &::-webkit-progress-bar {
+    background-color: var(--surface-muted);
+  }
+
+  &::-webkit-progress-value {
+    background-color: var(--accent);
+  }
+
+  &::-moz-progress-bar {
+    background-color: var(--accent);
+  }
+}
+
+/* Placed over the board, so nothing moves when it appears */
+.history-continue {
+  position: absolute;
+  top: 0.6rem;
+  right: 0.5rem;
+  box-shadow: var(--shadow);
 }
 
 /* ── Pages ── */
@@ -775,6 +820,12 @@ button.roster-row {
   .game-header {
     padding-bottom: 0.4rem;
     font-size: 0.85rem;
+  }
+
+  /* There is no space below the score */
+  .history-move {
+    top: auto;
+    bottom: calc(100% + 0.1rem);
   }
 }
 
