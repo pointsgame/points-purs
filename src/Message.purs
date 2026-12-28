@@ -2,7 +2,7 @@ module Message where
 
 import Prelude
 
-import Data.Argonaut (class DecodeJson, class EncodeJson, Json, JsonDecodeError(..), caseJsonObject, decodeJson, encodeJson, jsonEmptyObject, (.:), (.:?), (:=), (~>))
+import Data.Argonaut (class DecodeJson, class EncodeJson, Json, JsonDecodeError(..), caseJsonObject, decodeJson, encodeJson, jsonEmptyObject, (.:), (.:?), (:=), (:=?), (~>), (~>?))
 import Data.DateTime.Instant (Instant)
 import Data.DateTime.Instant as Instant
 import Data.Either (Either(..))
@@ -201,7 +201,8 @@ data Request
   | PutPointRequest GameId Coordinate
   | ResignRequest GameId
   | DrawRequest GameId
-  | ChangeNicknameRequest String
+  -- | The nickname and the registration from the response that asked for it.
+  | ChooseNicknameRequest String (Maybe String)
   | CheckNicknameRequest String
 
 derive instance Generic Request _
@@ -224,14 +225,20 @@ instance EncodeJson Request where
   encodeJson (PutPointRequest gameId coordinate) = "command" := "PutPoint" ~> "gameId" := gameId ~> "coordinate" := coordinate ~> jsonEmptyObject
   encodeJson (ResignRequest gameId) = "command" := "Resign" ~> "gameId" := gameId ~> jsonEmptyObject
   encodeJson (DrawRequest gameId) = "command" := "Draw" ~> "gameId" := gameId ~> jsonEmptyObject
-  encodeJson (ChangeNicknameRequest nickname) = "command" := "ChangeNickname" ~> "nickname" := nickname ~> jsonEmptyObject
+  encodeJson (ChooseNicknameRequest nickname registration) = "command" := "ChooseNickname" ~> "nickname" := nickname ~> "registration" :=? registration ~>? jsonEmptyObject
   encodeJson (CheckNicknameRequest nickname) = "command" := "CheckNickname" ~> "nickname" := nickname ~> jsonEmptyObject
 
 data Response
   = InitResponse (Maybe PlayerId) (Map PlayerId Player) (Map GameId OpenGame) (Map GameId Game)
+  -- | Sent regularly to tell a lost connection from a quiet one.
+  | PingResponse
   | GameInitResponse GameId Game (Array Move) Instant (Maybe Color) TimeLeft (Maybe GameResult)
   | AuthUrlResponse String String
   | AuthResponse PlayerId String
+  -- | The player has to choose a nickname. There is a registration if the player
+  -- | isn't signed in until then.
+  | ChooseNicknameResponse { registration :: Maybe String, suggestion :: Maybe String }
+  | RegistrationExpiredResponse
   | PlayerJoinedResponse PlayerId Player
   | PlayerLeftResponse PlayerId
   | CreateResponse GameId OpenGame
@@ -264,6 +271,7 @@ instance DecodeJson Response where
         <*> (map unwrapStringMap $ obj .: "players")
         <*> (map unwrapStringMap $ obj .: "openGames")
         <*> (map unwrapStringMap $ obj .: "games")
+      "Ping" -> pure PingResponse
       "GameInit" -> GameInitResponse
         <$> obj .: "gameId"
         <*> obj .: "game"
@@ -274,6 +282,8 @@ instance DecodeJson Response where
         <*> obj .: "result"
       "AuthUrl" -> AuthUrlResponse <$> obj .: "url" <*> obj .: "authCookie"
       "Auth" -> AuthResponse <$> obj .: "playerId" <*> obj .: "cookie"
+      "ChooseNickname" -> ChooseNicknameResponse <$> ({ registration: _, suggestion: _ } <$> obj .:? "registration" <*> obj .:? "suggestion")
+      "RegistrationExpired" -> pure RegistrationExpiredResponse
       "PlayerJoined" -> PlayerJoinedResponse <$> obj .: "playerId" <*> obj .: "player"
       "PlayerLeft" -> PlayerLeftResponse <$> obj .: "playerId"
       "Create" -> CreateResponse <$> obj .: "gameId" <*> obj .: "openGame"

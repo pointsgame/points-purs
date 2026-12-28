@@ -43,12 +43,12 @@ import LocalGame (LocalGame, PersistentLocalGame)
 import LocalGame as LocalGame
 import MenuComponent as Menu
 import Message as Message
+import NicknameComponent (Availability(..))
+import NicknameComponent as Nickname
 import OnlineGame (OnlineGame)
 import OnlineGame as OnlineGame
 import Opening as Opening
 import Player (Player(..))
-import ProfileComponent (Availability(..))
-import ProfileComponent as Profile
 import Render (defaultDrawSettings)
 import Route (Route)
 import Route as Route
@@ -91,7 +91,14 @@ data Screen
   | OnlineGameScreen OnlineGame
   | LocalGameScreen LocalGame
   | DrawSettingsScreen
-  | ProfileScreen Availability
+
+-- | The nickname the player is asked for.
+type NicknamePrompt =
+  -- | Not signed in until the nickname is chosen if it's set.
+  { registration :: Maybe String
+  , suggestion :: Maybe String
+  , availability :: Availability
+  }
 
 screenFields :: Screen -> Maybe (NonEmptyList Field)
 screenFields = case _ of
@@ -144,8 +151,8 @@ _createGame = Proxy
 _drawSettings :: Proxy "drawSettings"
 _drawSettings = Proxy
 
-_profile :: Proxy "profile"
-_profile = Proxy
+_nickname :: Proxy "nickname"
+_nickname = Proxy
 
 appComponent :: forall m. MonadAff m => H.Component Query Input Message.Request m
 appComponent =
@@ -161,6 +168,9 @@ appComponent =
     savedLocalGame /\ savedLocalGameId <- UsePersistentState.usePersistentState localGameKey (Nothing :: Maybe PersistentLocalGame)
     screen /\ screenId <- Hooks.useState HomeScreen
     connected /\ connectedId <- Hooks.useState true
+    nicknamePrompt /\ nicknamePromptId <- Hooks.useState (Nothing :: Maybe NicknamePrompt)
+    -- Signing in again is needed because choosing a nickname took too long.
+    registrationExpired /\ registrationExpiredId <- Hooks.useState false
     -- The game where resigning is waiting for a confirmation.
     resignation <- useConfirmation
 
@@ -254,7 +264,6 @@ appComponent =
                 showLocalGame game
               Nothing -> Hooks.put screenId HomeScreen
           Route.DrawSettings -> Hooks.put screenId DrawSettingsScreen
-          Route.Profile -> Hooks.put screenId $ ProfileScreen AvailabilityInit
 
       navigate route = do
         open route
@@ -306,6 +315,16 @@ appComponent =
           Hooks.put openGamesId openGamesInput
           Hooks.put gamesId gamesInput
           Hooks.put playersId playersInput
+          -- A signed in player is asked again after this message if it's still
+          -- needed. A registration doesn't depend on the connection, but the
+          -- answer to a check might have been lost.
+          prompt <- Hooks.get nicknamePromptId
+          case prompt of
+            Just { registration: Just _, availability } | isNothing playerIdInput ->
+              case availability of
+                AvailabilityChecking nickname -> send $ Message.CheckNicknameRequest nickname
+                _ -> pure unit
+            _ -> Hooks.put nicknamePromptId Nothing
           for_ watchingGameId \gameId ->
             if Map.member gameId gamesInput then
               send $ Message.SubscribeRequest gameId
@@ -318,6 +337,7 @@ appComponent =
                 Hooks.put screenId HomeScreen
                 send $ Message.SubscribeRequest gameId
               _ -> Hooks.put watchingGameIdId Nothing
+        Message.PingResponse -> pure unit
         Message.GameInitResponse gameId game moves _ drawOffer timeLeft result ->
           if Just gameId == watchingGameId then do
             -- The time by our clock, since the server's one might differ.
@@ -338,10 +358,17 @@ appComponent =
           Location.assign url location
         Message.AuthResponse playerId cookie -> do
           Hooks.put activePlayerIdId $ Just playerId
+          Hooks.put nicknamePromptId Nothing
           liftEffect do
             setCookie cookie
             storage <- Window.localStorage =<< HTML.window
             removeItem "kropki_auth" storage
+        Message.ChooseNicknameResponse { registration, suggestion } -> do
+          Hooks.put registrationExpiredId false
+          Hooks.put nicknamePromptId $ Just { registration, suggestion, availability: AvailabilityInit }
+        Message.RegistrationExpiredResponse -> do
+          Hooks.put nicknamePromptId Nothing
+          Hooks.put registrationExpiredId true
         Message.PlayerJoinedResponse playerId player ->
           Hooks.modify_ playersId $ Map.insert playerId player
         Message.PlayerLeftResponse playerId ->
@@ -383,6 +410,7 @@ appComponent =
               { redPlayer = if game.redPlayerId == playerId then player else game.redPlayer
               , blackPlayer = if game.blackPlayerId == playerId then player else game.blackPlayer
               }
+          when (activePlayerId == Just playerId) $ Hooks.put nicknamePromptId Nothing
           Hooks.modify_ playersId $ Map.insert playerId player
           Hooks.modify_ gamesId $ map rename
           Hooks.modify_ openGamesId $ map \openGame -> if openGame.playerId == playerId then openGame { player = player } else openGame
@@ -390,10 +418,11 @@ appComponent =
             OnlineGameScreen game -> OnlineGameScreen $ rename game
             other -> other
         Message.NicknameAvailableResponse nickname available ->
-          Hooks.modify_ screenId $ case _ of
-            ProfileScreen (AvailabilityChecking nickname') | nickname == nickname' ->
-              ProfileScreen $ (if available then AvailabilityAvailable else AvailabilityTaken) nickname
-            other -> other
+          -- An available nickname might be taken by the time it's chosen.
+          Hooks.modify_ nicknamePromptId $ map \prompt ->
+            if Nickname.checkedNickname prompt.availability == Just nickname then
+              prompt { availability = (if available then AvailabilityAvailable else AvailabilityTaken) nickname }
+            else prompt
         Message.RatingsUpdatedResponse _ redPlayerId redPlayer blackPlayerId blackPlayer -> do
           -- The players might be offline already.
           Hooks.modify_ playersId
@@ -483,14 +512,16 @@ appComponent =
         _ -> []
 
       handleMenu = case _ of
-        Menu.SignIn rememberMe -> send $ Message.GetAuthUrlRequest rememberMe
+        Menu.SignIn rememberMe -> do
+          Hooks.put registrationExpiredId false
+          send $ Message.GetAuthUrlRequest rememberMe
         Menu.SignInTest name -> send $ Message.AuthTestRequest name
         Menu.SignOut -> do
           send Message.SignOutRequest
           Hooks.put activePlayerIdId Nothing
+          Hooks.put nicknamePromptId Nothing
           liftEffect $ setCookie "kropki=; Path=/; Expires=Thu, 01 Jan 1970 00:00:01 GMT;"
         Menu.OpenDrawSettings -> navigate Route.DrawSettings
-        Menu.OpenProfile -> navigate Route.Profile
         Menu.SaveSgf -> saveSgf
 
       handleSidePanel = case _ of
@@ -523,7 +554,27 @@ appComponent =
           ]
           [ HH.text "Continue from here" ]
 
-      content = case screen of
+      setAvailability availability = Hooks.modify_ nicknamePromptId $ map _ { availability = availability }
+
+      nicknamePage { registration, suggestion, availability } =
+        HH.slot _nickname unit Nickname.nicknameComponent { suggestion, availability, connected, canCancel: isJust registration } case _ of
+          Nickname.ResetCheck -> setAvailability AvailabilityInit
+          Nickname.CheckNickname nickname -> do
+            setAvailability $ AvailabilityChecking nickname
+            send $ Message.CheckNicknameRequest nickname
+          Nickname.ChooseNickname nickname -> send $ Message.ChooseNicknameRequest nickname registration
+          Nickname.Cancel -> Hooks.put nicknamePromptId Nothing
+
+      -- Nothing should get in the way of the player's own game.
+      inOwnGame = case screen of
+        OnlineGameScreen game -> isJust $ OnlineGame.playerColor activePlayerId game
+        _ -> false
+
+      content = case nicknamePrompt of
+        Just prompt | not inOwnGame -> nicknamePage prompt
+        _ -> screenContent
+
+      screenContent = case screen of
         OnlineGameScreen game ->
           board (History.shownFields game) (historyBar (History.progress game) showMove []) (connected && OnlineGame.canPlay activePlayerId game) \pos@(Tuple x y) -> do
             now <- liftEffect Now.now
@@ -542,17 +593,6 @@ appComponent =
             UsePersistentState.put drawSettingsKey drawSettingsId settings.drawSettings
             UsePersistentState.put darkColorsKey darkColorsId settings.darkColors
             navigate Route.Home
-        ProfileScreen availability -> case activePlayer of
-          Nothing -> HH.text ""
-          Just { nickname: currentNickname } ->
-            HH.slot _profile unit Profile.profileComponent { currentNickname, availability } case _ of
-              Profile.ResetCheck -> Hooks.put screenId $ ProfileScreen AvailabilityInit
-              Profile.CheckNickname nickname -> do
-                Hooks.put screenId $ ProfileScreen $ AvailabilityChecking nickname
-                send $ Message.CheckNicknameRequest nickname
-              Profile.ChangeNickname nickname -> do
-                send $ Message.ChangeNicknameRequest nickname
-                navigate Route.Home
         HomeScreen ->
           HH.slot _createGame unit CreateGame.createGameComponent { activePlayerId, openGames } case _ of
             CreateGame.CreateGame config color -> send $ Message.CreateRequest config $ wrap color
@@ -578,6 +618,7 @@ appComponent =
                 [ HH.div
                     [ cls "top-bar-right" ]
                     $ (if connected then [] else [ HH.span [ cls "reconnecting" ] [ HH.text "Reconnecting…" ] ])
+                        <> (if registrationExpired then [ HH.span [ cls "reconnecting" ] [ HH.text "Please sign in again" ] ] else [])
                         <> gameActions
                         <> [ HH.slot _menu unit Menu.menuComponent { player: activePlayer, canSave: isJust $ screenFields screen } handleMenu ]
                 ]

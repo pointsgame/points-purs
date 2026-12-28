@@ -25,7 +25,6 @@ data Route
   | Game GameId
   | LocalGame
   | DrawSettings
-  | Profile
 
 derive instance Eq Route
 
@@ -38,7 +37,6 @@ instance EncodeJson Route where
     Game gameId -> page "Game" $ "gameId" := gameId ~> jsonEmptyObject
     LocalGame -> page "LocalGame" jsonEmptyObject
     DrawSettings -> page "DrawSettings" jsonEmptyObject
-    Profile -> page "Profile" jsonEmptyObject
     where
     page name rest = "page" := (name :: String) ~> rest
 
@@ -51,7 +49,6 @@ instance DecodeJson Route where
       "Game" -> Game <$> obj .: "gameId"
       "LocalGame" -> pure LocalGame
       "DrawSettings" -> pure DrawSettings
-      "Profile" -> pure Profile
       other -> Left $ UnexpectedValue $ encodeJson other
 
 -- | Reads the state of a history entry.

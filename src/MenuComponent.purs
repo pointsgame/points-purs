@@ -35,7 +35,6 @@ data Output
   | SignInTest String
   | SignOut
   | OpenDrawSettings
-  | OpenProfile
   | SaveSgf
 
 popoverId :: String
@@ -72,9 +71,7 @@ menuComponent = Hooks.component \{ outputToken } { player, canSave } -> Hooks.do
 
     accountItems =
       if isJust player then
-        [ item "Profile" false OpenProfile
-        , item "Sign out" false SignOut
-        ]
+        [ item "Sign out" false SignOut ]
       else
         [ signIn
         , HH.label
