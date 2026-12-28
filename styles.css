@@ -517,13 +517,13 @@ button.roster-row {
   }
 }
 
-/* A row with a button to remove it */
-.roster-removable {
+/* A row with a button which has to be pressed twice */
+.roster-confirmable {
   display: grid;
   grid-template-columns: 1fr auto;
 }
 
-.roster-remove {
+.roster-action {
   min-width: 2.25rem;
   padding: 0 0.5rem;
   border: none;
@@ -538,7 +538,14 @@ button.roster-row {
 
     &:hover {
       background-color: var(--surface-muted);
+    }
+
+    &.roster-remove:hover {
       color: var(--danger);
+    }
+
+    &.roster-play {
+      color: var(--accent);
     }
   }
 }

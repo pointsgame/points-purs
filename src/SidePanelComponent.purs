@@ -54,22 +54,22 @@ sidePanelComponent =
   Hooks.component \{ outputToken } input -> Hooks.do
     collapsed /\ collapsedId <- Hooks.useState false
     removal <- useConfirmation
+    joining <- useConfirmation
     let
       raise = Hooks.raise outputToken
 
       localGame = input.localGame # foldMap \{ config, withAI } ->
-        [ HH.div
-            [ cls "roster-removable" ]
-            [ clickableRow input.localGameShown "" [ HH.text $ if withAI then "AI game" else "Local game" ] (configMeta config []) $ raise ContinueLocalGame
-            , HH.button
-                [ cls $ "roster-remove" <> if isJust removal.pending then " btn-confirm" else ""
-                , HP.type_ HP.ButtonButton
-                , HP.title $ if isJust removal.pending then "Click again to delete the local game" else "Delete the local game"
-                , HPA.label $ if isJust removal.pending then "Confirm deleting the local game" else "Delete the local game"
-                , HE.onClick $ const $ removal.confirm unit $ raise RemoveLocalGame
-                ]
-                [ HH.text $ if isJust removal.pending then "Delete?" else "×" ]
-            ]
+        [ confirmableRow
+            { kind: "roster-remove"
+            , symbol: "×"
+            , prompt: "Delete?"
+            , title: "Delete the local game"
+            , confirmTitle: "Click again to delete the local game"
+            }
+            (isJust removal.pending)
+            (removal.confirm unit $ raise RemoveLocalGame)
+            $ clickableRow input.localGameShown "" [ HH.text $ if withAI then "AI game" else "Local game" ] (configMeta config [])
+            $ raise ContinueLocalGame
         ]
 
       games = Map.toUnfoldableUnordered input.games <#> \(Tuple gameId { redPlayer, blackPlayer, config }) ->
@@ -104,9 +104,20 @@ sidePanelComponent =
                 )
                 opponentId
           meta = configMeta config [ HH.text "|", playerDot input.drawSettings $ unwrap color ]
+          row = staticRow title name meta
         in
-          if canJoin openGame then clickableRow false title name meta $ raise $ JoinGame gameId
-          else staticRow title name meta
+          if canJoin openGame then
+            confirmableRow
+              { kind: "roster-play"
+              , symbol: "▸"
+              , prompt: "Play?"
+              , title: "Play with " <> Message.displayName player
+              , confirmTitle: "Click again to play with " <> Message.displayName player
+              }
+              (joining.pending == Just gameId)
+              (joining.confirm gameId $ raise $ JoinGame gameId)
+              row
+          else row
 
     Hooks.pure $ HH.aside
       [ cls $ "side-panel" <> if collapsed then " side-panel-collapsed" else "" ]
@@ -142,6 +153,30 @@ clickableRow current title name meta action =
 
 staticRow :: forall w i. String -> Array (HH.HTML w i) -> Array (HH.HTML w i) -> HH.HTML w i
 staticRow title name meta = HH.div [ cls "roster-row", HP.title title ] $ rowContent name meta
+
+-- | A row followed by a button which has to be pressed twice.
+confirmableRow
+  :: forall w i
+   . { kind :: String, symbol :: String, prompt :: String, title :: String, confirmTitle :: String }
+  -> Boolean
+  -> i
+  -> HH.HTML w i
+  -> HH.HTML w i
+confirmableRow { kind, symbol, prompt, title, confirmTitle } pending action row =
+  HH.div
+    [ cls "roster-confirmable" ]
+    [ row
+    , HH.button
+        [ cls $ "roster-action " <> kind <> if pending then " btn-confirm" else ""
+        , HP.type_ HP.ButtonButton
+        , HP.title currentTitle
+        , HPA.label currentTitle
+        , HE.onClick $ const action
+        ]
+        [ HH.text $ if pending then prompt else symbol ]
+    ]
+  where
+  currentTitle = if pending then confirmTitle else title
 
 rowContent :: forall w i. Array (HH.HTML w i) -> Array (HH.HTML w i) -> Array (HH.HTML w i)
 rowContent name meta =
