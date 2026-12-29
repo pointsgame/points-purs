@@ -9,6 +9,7 @@ import Data.Either (hush)
 import Data.List as List
 import Data.List.NonEmpty as NonEmptyList
 import Data.Maybe (Maybe(..), isNothing)
+import Data.Newtype (wrap)
 import Data.Time.Duration (Milliseconds(..))
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
@@ -16,7 +17,7 @@ import Field as Field
 import History as History
 import LocalGame (LocalGame)
 import LocalGame as LocalGame
-import Message (GameConfig, Opening(..), TimeControl(..))
+import Message (GameConfig, GameResult(..), Opening(..), TimeControl(..), WinReason(..))
 import Player (Player(..))
 import Test.OnlineGame (onlineGameSpec)
 import Test.Sgf (sgfSpec)
@@ -48,6 +49,24 @@ play x y time game = at time >>= \now -> LocalGame.play (Tuple x y) now game
 takeBack :: Int -> Number -> LocalGame -> Maybe LocalGame
 takeBack count time game = at time >>= \now -> LocalGame.continueFromShown now $ History.browse (-count) game
 
+-- | Saves the game and loads it back.
+restore :: LocalGame -> Maybe LocalGame
+restore game = at 9000.0 >>= \now -> hush (decodeJson $ encodeJson $ LocalGame.toPersistent game) >>= LocalGame.fromPersistent now
+
+-- | A game where the first player is about to surround a point with a chain
+-- | connected to the edge. The second player has nothing on the edge.
+groundingGame :: Maybe Player -> Maybe LocalGame
+groundingGame ai = at 0.0
+  <#> (\now -> LocalGame.start now config ai [ Tuple 2 0, Tuple 2 1 ])
+  >>= play 1 1 0.0
+  >>= play 6 6 0.0
+  >>= play 1 0 0.0
+  >>= play 7 7 0.0
+  >>= play 1 2 0.0
+  >>= play 8 6 0.0
+  >>= play 2 2 0.0
+  >>= play 6 8 0.0
+
 -- | The number of points on the field, the shown move and the clocks.
 summary :: LocalGame -> { points :: Int, shown :: Maybe Int, red :: Milliseconds, black :: Milliseconds }
 summary game =
@@ -66,6 +85,20 @@ main = runSpecAndExitProcess [ consoleReporter ] $ sgfSpec *> onlineGameSpec *> 
   it "never has negative time" do
     (summary <$> (newGame >>= play 0 0 100000.0)) `shouldEqual`
       Just { points: 3, shown: Nothing, red: Milliseconds 5000.0, black: Milliseconds 60000.0 }
+
+  it "finishes when nothing can change the result" do
+    let
+      -- The first player surrounds a point having nothing to lose.
+      game = groundingGame Nothing
+      finished = game >>= play 3 1 0.0
+    (_.result <$> game) `shouldEqual` Just Nothing
+    (_.result <$> finished) `shouldEqual` Just (Just $ WinGameResult (wrap Red) GroundedWinReason)
+    (finished >>= play 9 9 0.0) `shouldSatisfy'` isNothing
+    (LocalGame.canPlay <$> finished) `shouldEqual` Just false
+    (LocalGame.isAITurn <$> (groundingGame (Just Black) >>= play 3 1 0.0)) `shouldEqual` Just false
+    (_.result <$> (finished >>= restore)) `shouldEqual` (_.result <$> finished)
+    -- The last move can be changed.
+    (_.result <$> (finished >>= takeBack 1 0.0)) `shouldEqual` Just Nothing
 
   it "doesn't charge the delay" do
     (_.timeLeft <$> (delayGame >>= play 0 0 2000.0 >>= play 1 0 15000.0)) `shouldEqual`

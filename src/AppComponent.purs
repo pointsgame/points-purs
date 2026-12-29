@@ -447,7 +447,7 @@ appComponent =
             , puttingTime: game.puttingTime
             , timeLeft: game.timeLeft
             , finished: isJust game.result
-            , winner: OnlineGame.winner game
+            , winner: game.result >>= Message.winner
             , thinking: false
             , field: NonEmptyList.head game.fields
             , shownField: History.shownField game
@@ -459,8 +459,8 @@ appComponent =
             , blackName: localPlayerName game.ai Black
             , puttingTime: game.puttingTime
             , timeLeft: game.timeLeft
-            , finished: false
-            , winner: Nothing
+            , finished: isJust game.result
+            , winner: game.result >>= Message.winner
             , thinking: ai.thinking
             , field: NonEmptyList.head game.fields
             , shownField: History.shownField game

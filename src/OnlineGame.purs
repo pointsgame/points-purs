@@ -5,7 +5,6 @@ module OnlineGame
   , fromServer
   , playerColor
   , putPoint
-  , winner
   ) where
 
 import Prelude
@@ -96,8 +95,3 @@ playerColor playerId game
 canPlay :: Maybe Message.PlayerId -> OnlineGame -> Boolean
 canPlay playerId game =
   Maybe.isNothing game.result && History.isLatestShown game && playerColor playerId game == Just (Field.nextPlayer $ NonEmptyList.head game.fields)
-
-winner :: OnlineGame -> Maybe Player
-winner game = game.result >>= case _ of
-  Message.WinGameResult color _ -> Just $ unwrap color
-  Message.DrawGameResult _ -> Nothing

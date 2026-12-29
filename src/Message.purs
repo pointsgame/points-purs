@@ -188,6 +188,11 @@ derive instance Eq GameResult
 instance Show GameResult where
   show = genericShow
 
+winner :: GameResult -> Maybe Player.Player
+winner = case _ of
+  WinGameResult color _ -> Maybe.Just $ unwrap color
+  DrawGameResult _ -> Maybe.Nothing
+
 data Request
   = GetAuthUrlRequest Boolean
   | AuthRequest String String String

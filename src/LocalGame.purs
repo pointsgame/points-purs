@@ -34,7 +34,7 @@ import Data.Tuple (Tuple(..))
 import Field (Field, Pos)
 import Field as Field
 import History as History
-import Message (GameConfig)
+import Message (DrawReason(..), GameConfig, GameResult(..), WinReason(..))
 import Message as Message
 import Player (Player(..))
 
@@ -51,6 +51,7 @@ type LocalGame =
   -- | The number of the move which is shown instead of the latest one. New moves
   -- | don't change it.
   , shownMove :: Maybe Int
+  , result :: Maybe GameResult
   }
 
 -- | Games saved before other time controls appeared don't have one.
@@ -67,7 +68,8 @@ type PersistentMove = { x :: Int, y :: Int, player :: String }
 -- | the move sequence of the latest one (replayed against the field size from
 -- | `config`) together with the number of opening moves, which make the initial
 -- | field. `redo` is the number of moves after the shown one. It's called so
--- | since these moves used to be undone.
+-- | since these moves used to be undone. The result isn't saved, since it's seen
+-- | from the position.
 type PersistentLocalGame =
   { config :: PersistentConfig
   , ai :: Maybe String
@@ -90,40 +92,56 @@ start now config ai openingMoves =
       (Field.emptyField config.size.width config.size.height)
       openingMoves
   , shownMove: Nothing
+  , result: Nothing
   }
 
+-- | The result of a game with the given latest position, if nothing can change it
+-- | anymore.
+groundedResult :: Field -> Maybe GameResult
+groundedResult field
+  | Field.isGameOver field = Just $ case Field.winner field of
+      Just player -> WinGameResult (wrap player) GroundedWinReason
+      Nothing -> DrawGameResult GroundedDrawReason
+  | otherwise = Nothing
+
 isAITurn :: LocalGame -> Boolean
-isAITurn game = game.ai == Just (Field.nextPlayer $ NonEmptyList.head game.fields)
+isAITurn game = Maybe.isNothing game.result && game.ai == Just (Field.nextPlayer $ NonEmptyList.head game.fields)
 
 -- | Whether a human can put a point now. It's possible only when the latest
 -- | position is shown.
 canPlay :: LocalGame -> Boolean
-canPlay game = History.isLatestShown game && not (isAITurn game)
+canPlay game = Maybe.isNothing game.result && History.isLatestShown game && not (isAITurn game)
 
--- | Puts a point of the current player, if it's allowed.
+-- | Puts a point of the current player, if it's allowed. The game might be
+-- | finished by it.
 play :: Pos -> Instant -> LocalGame -> Maybe LocalGame
-play pos now game =
-  let
-    currentField = NonEmptyList.head game.fields
-  in
-    Field.putNextPoint pos currentField <#> \field -> game
-      { puttingTime = now
-      , timeLeft = Clocks.completeMove game.config.time (Field.nextPlayer currentField) (Instant.diff now game.puttingTime) game.timeLeft
-      , fields = NonEmptyList.cons field game.fields
-      }
+play pos now game
+  | Maybe.isJust game.result = Nothing
+  | otherwise =
+      let
+        currentField = NonEmptyList.head game.fields
+      in
+        Field.putNextPoint pos currentField <#> \field -> game
+          { puttingTime = now
+          , timeLeft = Clocks.completeMove game.config.time (Field.nextPlayer currentField) (Instant.diff now game.puttingTime) game.timeLeft
+          , fields = NonEmptyList.cons field game.fields
+          , result = groundedResult field
+          }
 
 -- | Drops all moves after the shown one, so the game goes on from there.
 continueFromShown :: Instant -> LocalGame -> Maybe LocalGame
 continueFromShown now game = game.shownMove <#> \move ->
   let
+    fields = History.shownFields game
     -- The positions where the dropped moves were made.
     positions = List.take (History.lastMove game - move) $ NonEmptyList.tail game.fields
   in
     game
       { puttingTime = now
       , timeLeft = foldl (\timeLeft field -> Clocks.takeIncrement game.config.time (Field.nextPlayer field) timeLeft) game.timeLeft positions
-      , fields = History.shownFields game
+      , fields = fields
       , shownMove = Nothing
+      , result = groundedResult $ NonEmptyList.head fields
       }
 
 encodePlayer :: Player -> String
@@ -176,4 +194,5 @@ fromPersistent now persistent = do
     , timeLeft: Clocks.nextMove config.time { red: wrap persistent.timeLeft.red, black: wrap persistent.timeLeft.black }
     , fields
     , shownMove: Nothing
+    , result: groundedResult $ NonEmptyList.head fields
     }

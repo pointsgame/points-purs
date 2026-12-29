@@ -32,6 +32,7 @@ module Field
   , nextPlayer
   , putNextPoint
   , winner
+  , isGameOver
   ) where
 
 import Prelude
@@ -183,7 +184,10 @@ isEmptyBase :: Field -> Pos -> Player -> Boolean
 isEmptyBase (Field field) pos player = field.cells Array2D.!! pos == Maybe.Just (EmptyBaseCell player)
 
 wave :: Field -> Pos -> (Pos -> Boolean) -> Set.Set Pos
-wave field startPos f = wave' Set.empty (Set.singleton startPos)
+wave field = waveFrom field <<< Set.singleton
+
+waveFrom :: Field -> Set.Set Pos -> (Pos -> Boolean) -> Set.Set Pos
+waveFrom field startPositions f = wave' Set.empty startPositions
   where
   wave' passed front
     | Set.isEmpty front = passed
@@ -484,3 +488,26 @@ winner (Field field) = case compare field.scoreBlack field.scoreRed of
   LT -> Maybe.Just Player.Red
   GT -> Maybe.Just Player.Black
   EQ -> Maybe.Nothing
+
+-- | The number of points in the player's possession, including the captured ones,
+-- | which aren't connected to the edge of the field. Only they can be lost.
+ungroundedCount :: Field -> Player -> Int
+ungroundedCount field player = count (\(Tuple pos _) -> isOwned pos && not (Set.member pos grounded)) $ moves field
+  where
+  isOwned pos = isOwner field pos player
+  lastX = width field - 1
+  lastY = height field - 1
+  edge = (Array.range 0 lastX >>= \x -> [ Tuple x 0, Tuple x lastY ]) <> (Array.range 0 lastY >>= \y -> [ Tuple 0 y, Tuple lastX y ])
+  grounded = waveFrom field (Set.fromFoldable $ Array.filter isOwned edge) isOwned
+
+-- | Whether the winner can't change anymore: either nobody has anything to lose,
+-- | or someone leads even if they lose everything they can.
+isGameOver :: Field -> Boolean
+isGameOver field =
+  let
+    score = scoreRed field - scoreBlack field
+    ungroundedRed = ungroundedCount field Player.Red
+    ungroundedBlack = ungroundedCount field Player.Black
+  in
+    not (List.null $ moves field)
+      && (ungroundedRed == 0 && ungroundedBlack == 0 || score > ungroundedRed || -score > ungroundedBlack)

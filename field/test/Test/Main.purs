@@ -17,7 +17,7 @@ import Data.Tuple as Tuple
 import Data.Tuple.Nested as NestedTuple
 import Effect (Effect)
 import Effect.Exception (Error, error)
-import Field (Field, emptyField, isPuttingAllowed, putPoint)
+import Field (Field, emptyField, isGameOver, isPuttingAllowed, putPoint)
 import Player as Player
 import Test.Spec (Spec, it)
 import Test.Spec.Assertions (shouldEqual, shouldSatisfy)
@@ -422,6 +422,147 @@ ambiguousSurrounding2 =
       (unwrap field).lastSurroundPlayer `shouldEqual` Player.Red
       map (NonEmptyList.length) (unwrap field).lastSurroundChains `shouldEqual` List.singleton 4
 
+gameOver1 :: Spec Unit
+gameOver1 =
+  let
+    image =
+      " ..... \
+      \ .aa.. \
+      \ aAAb. \
+      \ .aa.. \
+      \ ...a. \
+      \ ..... "
+  in
+    it "game over 1" $ do
+      field <- constructField image
+      isGameOver field `shouldEqual` true
+
+gameOver2 :: Spec Unit
+gameOver2 =
+  let
+    image =
+      " ..... \
+      \ .AA.. \
+      \ AaaB. \
+      \ .AA.. \
+      \ ...A. \
+      \ ..... "
+  in
+    it "game over 2" $ do
+      field <- constructField image
+      isGameOver field `shouldEqual` true
+
+gameOver3 :: Spec Unit
+gameOver3 =
+  let
+    image =
+      " .......... \
+      \ .......a.. \
+      \ ..a...aAa. \
+      \ .aAb.aAAAb \
+      \ ..a...aAa. \
+      \ .......a.. \
+      \ .......... "
+  in
+    it "game over 3" $ do
+      field <- constructField image
+      isGameOver field `shouldEqual` true
+
+gameOver4 :: Spec Unit
+gameOver4 =
+  let
+    image =
+      " .......... \
+      \ .......A.. \
+      \ ..A...AaA. \
+      \ .AaB.AaaaB \
+      \ ..A...AaA. \
+      \ .......A.. \
+      \ .......... "
+  in
+    it "game over 4" $ do
+      field <- constructField image
+      isGameOver field `shouldEqual` true
+
+gameOver5 :: Spec Unit
+gameOver5 =
+  let
+    image =
+      " .a. \
+      \ aaa \
+      \ .a. "
+  in
+    it "game over 5" $ do
+      field <- constructField image
+      isGameOver field `shouldEqual` true
+
+gameNotOver1 :: Spec Unit
+gameNotOver1 =
+  let
+    image =
+      " .... \
+      \ .a.. \
+      \ aAb. \
+      \ .a.. \
+      \ ..a. \
+      \ .... "
+  in
+    it "game not over 1" $ do
+      field <- constructField image
+      isGameOver field `shouldEqual` false
+
+gameNotOver2 :: Spec Unit
+gameNotOver2 =
+  let
+    image =
+      " .... \
+      \ .A.. \
+      \ AaB. \
+      \ .A.. \
+      \ ..A. \
+      \ .... "
+  in
+    it "game not over 2" $ do
+      field <- constructField image
+      isGameOver field `shouldEqual` false
+
+gameNotOver3 :: Spec Unit
+gameNotOver3 =
+  let
+    image =
+      " .......... \
+      \ .......a.. \
+      \ ..a...aAa. \
+      \ .aAb.aAA.b \
+      \ ..a...aAa. \
+      \ .......a.. \
+      \ .......... "
+  in
+    it "game not over 3" $ do
+      field <- constructField image
+      isGameOver field `shouldEqual` false
+
+gameNotOver4 :: Spec Unit
+gameNotOver4 =
+  let
+    image =
+      " .......... \
+      \ .......A.. \
+      \ ..A...AaA. \
+      \ .AaB.Aaa.B \
+      \ ..A...AaA. \
+      \ .......A.. \
+      \ .......... "
+  in
+    it "game not over 4" $ do
+      field <- constructField image
+      isGameOver field `shouldEqual` false
+
+emptyFieldIsNotOver :: Spec Unit
+emptyFieldIsNotOver =
+  it "empty field is not over" $
+    isGameOver (emptyField 3 3) `shouldEqual` false
+
 main :: Effect Unit
 main = runSpecAndExitProcess [ consoleReporter ] do
   simpleSurround
@@ -445,3 +586,13 @@ main = runSpecAndExitProcess [ consoleReporter ] do
   twoSurroundingsWithCommonDotOneBorderlineEmptyPlace
   ambiguousSurrounding1
   ambiguousSurrounding2
+  gameOver1
+  gameOver2
+  gameOver3
+  gameOver4
+  gameOver5
+  gameNotOver1
+  gameNotOver2
+  gameNotOver3
+  gameNotOver4
+  emptyFieldIsNotOver
