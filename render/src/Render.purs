@@ -50,8 +50,9 @@ defaultDrawSettings =
   , vReflection: false
   , gridThickness: 2
   , gridColor: "dimgray"
-  , redColor: "red"
-  , blackColor: "black"
+  -- The first player (Red) is black and the second one (Black) is red.
+  , redColor: "black"
+  , blackColor: "red"
   , pointRadius: 1.0
   , fillingAlpha: 0.5
   , fullFill: true
