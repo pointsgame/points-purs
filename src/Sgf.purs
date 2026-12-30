@@ -38,8 +38,8 @@ fieldsToSgf fields =
     h = Field.height initialField
     header = "(;GM[40]SZ[" <> show w <> ":" <> show h <> "]RU[russian]"
     playerToSgf = case _ of
-      Player.Red -> "W"
-      Player.Black -> "B"
+      Player.Red -> "B"
+      Player.Black -> "W"
     initialMoves = Array.reverse $ Array.fromFoldable $ Field.moves initialField
     setup player = case Array.filter (\(Tuple _ player') -> player' == player) initialMoves of
       [] -> ""

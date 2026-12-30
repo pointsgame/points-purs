@@ -24,7 +24,7 @@ config :: GameConfig
 config = { size: { width: 39, height: 32 }, time: { total: 60, increment: 5, control: Fischer }, opening: Cross }
 
 sgf :: String
-sgf = "(;GM[40]SZ[39:32]RU[russian]AW[zp][Aq]AB[zq][Ap];W[aa];B[MF])"
+sgf = "(;GM[40]SZ[39:32]RU[russian]AB[zp][Aq]AW[zq][Ap];B[aa];W[MF])"
 
 sgfSpec :: Spec Unit
 sgfSpec = describe "sgf" do
