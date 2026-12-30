@@ -24,6 +24,7 @@ import Halogen as H
 import Halogen.HTML as HH
 import Halogen.HTML.Events as HE
 import Halogen.HTML.Properties as HP
+import Halogen.HTML.Properties.ARIA as HPA
 import Halogen.Hooks as Hooks
 import Html (card, cls, fieldGroup, inputRow, page)
 import Player (Player(..))
@@ -132,8 +133,19 @@ drawSettingsComponent =
               , HH.div_
                   [ fieldGroup (if input.dark then "Colors (dark theme)" else "Colors (light theme)")
                       [ color "Grid" colors.gridColor \v -> setColors _ { gridColor = v }
-                      , color "First player" colors.redColor \v -> setColors _ { redColor = v }
-                      , color "Second player" colors.blackColor \v -> setColors _ { blackColor = v }
+                      , HH.div
+                          [ cls "player-colors" ]
+                          [ color "First player" colors.redColor \v -> setColors _ { redColor = v }
+                          , HH.button
+                              [ cls "btn swap-colors"
+                              , HP.type_ HP.ButtonButton
+                              , HP.title "Swap colors"
+                              , HPA.label "Swap colors"
+                              , HE.onClick $ const $ setColors \old -> old { redColor = old.blackColor, blackColor = old.redColor }
+                              ]
+                              [ HH.text "⇅" ]
+                          , color "Second player" colors.blackColor \v -> setColors _ { blackColor = v }
+                          ]
                       ]
                   , fieldGroup "Coordinates"
                       [ checkbox "Top" settings.coordsTop \v -> set _ { coordsTop = v }

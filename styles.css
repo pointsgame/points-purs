@@ -126,7 +126,7 @@ input[type="number"] {
 }
 
 input[type="color"] {
-  width: 4rem;
+  width: 2.25rem;
   height: 1.9rem;
   padding: 2px;
   border: 1px solid var(--border);
@@ -830,6 +830,26 @@ button.roster-row {
 .draw-settings-columns {
   display: grid;
   gap: 0 2.5rem;
+}
+
+/* Leaves space for the button which swaps the colors */
+.draw-settings input[type="color"] {
+  margin-right: 1.75rem;
+}
+
+.player-colors {
+  position: relative;
+}
+
+.swap-colors {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  width: 1.5rem;
+  height: 1.5rem;
+  padding: 0;
+  line-height: 1;
+  transform: translateY(-50%);
 }
 
 .preview {
