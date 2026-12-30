@@ -154,7 +154,17 @@ toPos canvas field drawSettings dpr transform x y = do
     posY = toPosY vy
   pure $ if posX >= 0 && posY >= 0 && posX < fieldWidth && posY < fieldHeight then Just (Tuple posX posY) else Nothing
 
-type Input = { fields :: NonEmptyList Field, pointer :: Boolean, drawSettings :: DrawSettings }
+type Input =
+  { -- | Has to be unique among the fields shown at the same time.
+    canvasId :: String
+  , fields :: NonEmptyList Field
+  , pointer :: Boolean
+  , drawSettings :: DrawSettings
+  }
+
+-- | The canvas above the field where the pointer is drawn.
+pointerCanvasId :: Input -> String
+pointerCanvasId { canvasId } = canvasId <> "-pointer"
 
 data Output = Click Pos
 
@@ -201,7 +211,7 @@ fieldComponent =
 
     Hooks.useLifecycleEffect do
       maybeParent <- liftEffect $ runMaybeT do
-        canvas <- wrap $ getCanvasElementById "canvas"
+        canvas <- wrap $ getCanvasElementById input.canvasId
         wrap $ parentElement $ HTMLCanvasElement.toNode $ toHTMLCanvasElement canvas
       for maybeParent \parent -> do
         let
@@ -230,7 +240,7 @@ fieldComponent =
           setCanvasWidth canvas deviceW
           setCanvasHeight canvas deviceH
           setCanvasCssSize canvas (deviceW / dpr) (deviceH / dpr)
-      liftEffect $ bind (getCanvasElementById "canvas") $ traverse_ $ \canvas -> do
+      liftEffect $ bind (getCanvasElementById input.canvasId) $ traverse_ $ \canvas -> do
         setCanvasSize canvas
         window <- HTML.window
         let
@@ -244,7 +254,7 @@ fieldComponent =
           -- Snap the pan offset to whole device pixels so grid lines stay crisp.
           translate context { translateX: -(toNumber $ round $ t.x * dpr), translateY: -(toNumber $ round $ t.y * dpr) }
           draw input.drawSettings surroundings bars (width * t.scale) (height * t.scale) input.fields context
-        bind (getCanvasElementById "canvas-pointer") $ traverse_ $ \canvasPointer -> do
+        bind (getCanvasElementById $ pointerCanvasId input) $ traverse_ $ \canvasPointer -> do
           setCanvasSize canvasPointer
       pure Nothing
 
@@ -296,7 +306,7 @@ fieldComponent =
           ]
       $
         [ HH.canvas
-            [ HP.id "canvas"
+            [ HP.id input.canvasId
             , HCSS.style do
                 CSS.position CSS.absolute
                 CSS.top $ CSS.px 0.0
@@ -305,7 +315,7 @@ fieldComponent =
                 CSS.height $ CSS.pct 100.0
             ]
         , HH.canvas $
-            [ HP.id "canvas-pointer"
+            [ HP.id $ pointerCanvasId input
             , HCSS.style do
                 unless input.pointer $ CSS.display CSS.displayNone
                 CSS.position CSS.absolute
@@ -321,7 +331,7 @@ fieldComponent =
                   pos <- mapMaybeT liftEffect $ do
                     window <- lift HTML.window
                     let dpr = devicePixelRatio window
-                    canvas <- wrap $ getCanvasElementById "canvas-pointer"
+                    canvas <- wrap $ getCanvasElementById $ pointerCanvasId input
                     wrap $ toPos canvas (NonEmptyList.head input.fields) input.drawSettings dpr transform (offsetX e) (offsetY e)
                   when (Field.isPuttingAllowed (NonEmptyList.head input.fields) pos)
                     $ lift
@@ -331,7 +341,7 @@ fieldComponent =
                 void $ runMaybeT do
                   window <- lift HTML.window
                   let dpr = devicePixelRatio window
-                  canvas <- wrap $ getCanvasElementById "canvas-pointer"
+                  canvas <- wrap $ getCanvasElementById $ pointerCanvasId input
                   width <- lift $ getCanvasWidth canvas
                   height <- lift $ getCanvasHeight canvas
                   context <- lift $ getContext2D canvas
@@ -343,7 +353,7 @@ fieldComponent =
                       drawPointer input.drawSettings (width * transform.scale) (height * transform.scale) (NonEmptyList.head input.fields) pos context
                     Nothing -> pure unit
             , HE.onMouseLeave \_ -> liftEffect $ void $ runMaybeT do
-                canvas <- wrap $ getCanvasElementById "canvas-pointer"
+                canvas <- wrap $ getCanvasElementById $ pointerCanvasId input
                 width <- lift $ getCanvasWidth canvas
                 height <- lift $ getCanvasHeight canvas
                 context <- lift $ getContext2D canvas

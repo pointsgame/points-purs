@@ -7,18 +7,23 @@ module SidePanelComponent
 import Prelude
 
 import Data.Array as Array
-import Data.Foldable (elem, foldMap)
+import Data.Foldable (elem, foldMap, traverse_)
 import Data.Int (round)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), isJust, isNothing, maybe)
 import Data.Newtype (unwrap, wrap)
 import Data.Number.Format (fixed, toStringWith)
 import Data.Ord.Down (Down(..))
+import Data.Time.Duration (Milliseconds(..))
 import Data.Tuple (Tuple(..), snd)
 import Data.Tuple.Nested ((/\))
-import Effect.Aff.Class (class MonadAff)
+import Effect.Aff as Aff
+import Effect.Aff.Class (class MonadAff, liftAff)
+import Effect.Class (liftEffect)
+import Effect.Ref as Ref
 import Halogen as H
 import Halogen.HTML as HH
+import Halogen.HTML.Elements.Keyed as HK
 import Halogen.HTML.Events as HE
 import Halogen.HTML.Properties as HP
 import Halogen.HTML.Properties.ARIA as HPA
@@ -35,6 +40,11 @@ data Output
   | JoinGame Message.GameId
   | ContinueLocalGame
   | RemoveLocalGame
+  -- | The cursor stays on a game.
+  | PreviewGame Message.GameId
+  | PreviewLocalGame
+  -- | The cursor isn't on a game anymore.
+  | HidePreview
 
 type Input =
   { activePlayerId :: Maybe Message.PlayerId
@@ -49,14 +59,34 @@ type Input =
   , drawSettings :: DrawSettings
   }
 
+-- | How long the cursor has to stay on a game to preview it, so nothing is
+-- | requested for the games it only passes by.
+previewDelay :: Milliseconds
+previewDelay = Milliseconds 150.0
+
 sidePanelComponent :: forall query m. MonadAff m => H.Component query Input Output m
 sidePanelComponent =
   Hooks.component \{ outputToken } input -> Hooks.do
     collapsed /\ collapsedId <- Hooks.useState false
     removal <- useConfirmation
     joining <- useConfirmation
+    _ /\ previewTimerRef <- Hooks.useRef Nothing
     let
       raise = Hooks.raise outputToken
+
+      hidePreview = do
+        traverse_ Hooks.kill =<< liftEffect (Ref.read previewTimerRef)
+        raise HidePreview
+
+      previewable preview =
+        { onEnter: do
+            hidePreview
+            timer <- Hooks.fork do
+              liftAff $ Aff.delay previewDelay
+              raise preview
+            liftEffect $ Ref.write (Just timer) previewTimerRef
+        , onLeave: hidePreview
+        }
 
       localGame = input.localGame # foldMap \{ config, withAI } ->
         [ confirmableRow
@@ -68,12 +98,12 @@ sidePanelComponent =
             }
             (isJust removal.pending)
             (removal.confirm unit $ raise RemoveLocalGame)
-            $ clickableRow input.localGameShown "" [ HH.text $ if withAI then "AI game" else "Local game" ] (configMeta config [])
+            $ clickableRow input.localGameShown (previewable PreviewLocalGame) [ HH.text $ if withAI then "AI game" else "Local game" ] (configMeta config [])
             $ raise ContinueLocalGame
         ]
 
       games = Map.toUnfoldableUnordered input.games <#> \(Tuple gameId { redPlayer, blackPlayer, config }) ->
-        clickableRow (input.shownGameId == Just gameId) ""
+        Tuple gameId $ clickableRow (input.shownGameId == Just gameId) (previewable $ PreviewGame gameId)
           [ HH.text $ Message.displayName redPlayer
           , HH.span [ cls "roster-separator" ] [ HH.text "vs" ]
           , HH.text $ Message.displayName blackPlayer
@@ -131,7 +161,9 @@ sidePanelComponent =
           [ HH.text $ if collapsed then "»" else "«" ]
       , HH.div
           [ cls "side-panel-content" ]
-          [ section "Games" $ localGame <> games
+          [ section "Games" $ localGame <>
+              -- With the keys the cursor leaves a row when it moves or disappears.
+              [ HK.div_ games ]
           , section "Open games" openGames
           , section "Players" $ playerRows input.players
           ]
@@ -140,14 +172,15 @@ sidePanelComponent =
 section :: forall w i. String -> Array (HH.HTML w i) -> HH.HTML w i
 section title rows = HH.section_ $ [ HH.h2 [ cls "roster-header" ] [ HH.text title ] ] <> rows
 
-clickableRow :: forall w i. Boolean -> String -> Array (HH.HTML w i) -> Array (HH.HTML w i) -> i -> HH.HTML w i
-clickableRow current title name meta action =
+clickableRow :: forall w i. Boolean -> { onEnter :: i, onLeave :: i } -> Array (HH.HTML w i) -> Array (HH.HTML w i) -> i -> HH.HTML w i
+clickableRow current { onEnter, onLeave } name meta action =
   HH.button
     [ cls "roster-row"
     , HP.type_ HP.ButtonButton
-    , HP.title title
     , HP.attr (wrap "aria-current") $ show current
     , HE.onClick $ const action
+    , HE.onMouseEnter $ const onEnter
+    , HE.onMouseLeave $ const onLeave
     ]
     $ rowContent name meta
 

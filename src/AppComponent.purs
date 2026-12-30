@@ -11,7 +11,7 @@ import Clocks as Clocks
 import CreateGameComponent as CreateGame
 import Data.Array as Array
 import Data.DateTime.Instant as Instant
-import Data.Foldable (for_, traverse_)
+import Data.Foldable (foldMap, for_, traverse_)
 import Data.List.NonEmpty (NonEmptyList)
 import Data.List.NonEmpty as NonEmptyList
 import Data.Map as Map
@@ -23,7 +23,6 @@ import DrawSettingsComponent as DrawSettings
 import Effect (Effect)
 import Effect.Aff.Class (class MonadAff)
 import Effect.Class (liftEffect)
-import Effect.Class.Console as Console
 import Effect.Now as Now
 import Field (Field)
 import Field as Field
@@ -49,7 +48,7 @@ import OnlineGame (OnlineGame)
 import OnlineGame as OnlineGame
 import Opening as Opening
 import Player (Player(..))
-import Render (defaultDrawSettings)
+import Render (DrawSettings, defaultDrawSettings)
 import Route (Route)
 import Route as Route
 import Sgf as Sgf
@@ -106,6 +105,33 @@ screenFields = case _ of
   LocalGameScreen game -> Just game.fields
   _ -> Nothing
 
+-- | A game shown while the cursor is on it in the side panel.
+data Preview
+  -- | We are subscribed to the game as long as it's here. There is no position
+  -- | until the server sends it.
+  = OnlinePreview Message.GameId (Maybe (NonEmptyList Field))
+  | LocalPreview (NonEmptyList Field)
+
+previewFields :: Preview -> Maybe (NonEmptyList Field)
+previewFields = case _ of
+  OnlinePreview _ fields -> fields
+  LocalPreview fields -> Just fields
+
+isPreviewOf :: Message.GameId -> Preview -> Boolean
+isPreviewOf gameId = case _ of
+  OnlinePreview gameId' _ -> gameId' == gameId
+  LocalPreview _ -> false
+
+-- | A preview is too small for thick lines and readable coordinates.
+previewDrawSettings :: DrawSettings -> DrawSettings
+previewDrawSettings = _
+  { gridThickness = 1
+  , coordsTop = false
+  , coordsRight = false
+  , coordsBottom = false
+  , coordsLeft = false
+  }
+
 -- | Changes the online game with the given id if it's shown.
 modifyOnlineGame :: Message.GameId -> (OnlineGame -> OnlineGame) -> Screen -> Screen
 modifyOnlineGame gameId f = case _ of
@@ -145,6 +171,9 @@ _sidePanel = Proxy
 _field :: Proxy "field"
 _field = Proxy
 
+_preview :: Proxy "preview"
+_preview = Proxy
+
 _createGame :: Proxy "createGame"
 _createGame = Proxy
 
@@ -173,6 +202,7 @@ appComponent =
     registrationExpired /\ registrationExpiredId <- Hooks.useState false
     -- The game where resigning is waiting for a confirmation.
     resignation <- useConfirmation
+    preview /\ previewId <- Hooks.useState (Nothing :: Maybe Preview)
 
     let
       -- Shows the local game and saves it so it can be restored later.
@@ -240,9 +270,41 @@ appComponent =
         isConnected <- Hooks.get connectedId
         when isConnected $ Hooks.raise outputToken request
 
+      -- The server closes the connection when we subscribe to the same game twice
+      -- or unsubscribe from a game we aren't subscribed to. So the state always
+      -- changes together with the subscription.
+      previewGame gameId = do
+        hidePreview
+        isConnected <- Hooks.get connectedId
+        isWatched <- eq (Just gameId) <$> Hooks.get watchingGameIdId
+        isOngoing <- Map.member gameId <$> Hooks.get gamesId
+        when (isConnected && isOngoing && not isWatched) do
+          send $ Message.SubscribeRequest gameId
+          Hooks.put previewId $ Just $ OnlinePreview gameId Nothing
+
+      -- The position is the one which is shown when the game is opened.
+      previewLocalGame = do
+        hidePreview
+        currentScreen <- Hooks.get screenId
+        saved <- Hooks.get savedLocalGameId
+        now <- liftEffect Now.now
+        case currentScreen of
+          LocalGameScreen _ -> pure unit
+          _ -> for_ (saved >>= LocalGame.fromPersistent now) $
+            Hooks.put previewId <<< Just <<< LocalPreview <<< History.shownFields
+
+      hidePreview = do
+        currentPreview <- Hooks.get previewId
+        case currentPreview of
+          Just (OnlinePreview gameId _) -> send $ Message.UnsubscribeRequest gameId
+          _ -> pure unit
+        when (isJust currentPreview) $ Hooks.put previewId Nothing
+
       -- Unsubscribing from a game that isn't watched is an error, so it's
-      -- forgotten at the same time.
+      -- forgotten at the same time. The previewed game might be the next one to
+      -- watch, so its subscription ends as well.
       unsubscribe = do
+        hidePreview
         oldGameId <- Hooks.get watchingGameIdId
         Hooks.put watchingGameIdId Nothing
         for_ oldGameId $ send <<< Message.UnsubscribeRequest
@@ -351,7 +413,12 @@ appComponent =
               _ -> newGame
             liftEffect $ Route.push $ Route.Game gameId
           else
-            liftEffect $ Console.warn $ "Unexpected init game id " <> gameId
+            -- Nobody waits for it if the cursor has already left the game.
+            Hooks.modify_ previewId $ map \currentPreview ->
+              if isPreviewOf gameId currentPreview then
+                -- The clocks aren't shown, so the time doesn't matter.
+                OnlinePreview gameId $ Just (OnlineGame.fromServer bottom gameId game moves drawOffer timeLeft result).fields
+              else currentPreview
         Message.AuthUrlResponse url authCookie -> liftEffect $ do
           window <- HTML.window
           storage <- Window.localStorage window
@@ -395,11 +462,17 @@ appComponent =
                 , fields = OnlineGame.putPoint (Tuple x y) (unwrap player) game.fields
                 }
             _ ->
-              liftEffect $ Console.warn $ "Wrong game to put point"
+              Hooks.modify_ previewId $ map case _ of
+                OnlinePreview previewedId (Just fields) | previewedId == gameId ->
+                  OnlinePreview gameId $ Just $ OnlineGame.putPoint (Tuple x y) (unwrap player) fields
+                other -> other
         Message.DrawResponse gameId color offer ->
           Hooks.modify_ screenId $ modifyOnlineGame gameId _ { drawOffer = if offer then Just color else Nothing }
         Message.GameResultResponse gameId timeLeft result -> do
           Hooks.modify_ gamesId $ Map.delete gameId
+          -- The game isn't in the list anymore.
+          currentPreview <- Hooks.get previewId
+          when (maybe false (isPreviewOf gameId) currentPreview) hidePreview
           case screen of
             OnlineGameScreen game | game.gameId == gameId -> do
               resignation.cancel
@@ -433,7 +506,11 @@ appComponent =
 
     Hooks.useQuery queryToken case _ of
       OpenRoute route a -> open route $> Just a
-      Disconnected a -> Hooks.put connectedId false $> Just a
+      Disconnected a -> do
+        Hooks.put connectedId false
+        -- The subscription is gone with the connection.
+        hidePreview
+        pure $ Just a
       ReceiveMessage response a -> handleMessage response $> Just a
 
     let
@@ -533,6 +610,9 @@ appComponent =
           LocalGameScreen _ -> pure unit
           _ -> navigate Route.LocalGame
         SidePanel.RemoveLocalGame -> removeLocalGame
+        SidePanel.PreviewGame gameId -> previewGame gameId
+        SidePanel.PreviewLocalGame -> previewLocalGame
+        SidePanel.HidePreview -> hidePreview
 
       showMove move = browseHistory (History.showMove move)
 
@@ -541,9 +621,20 @@ appComponent =
           [ cls "game" ]
           [ HH.div
               [ cls "board" ]
-              [ HH.slot _field unit fieldComponent { fields, pointer, drawSettings } \(Click pos) -> when pointer $ onClick pos ]
+              [ HH.slot _field unit fieldComponent { canvasId: "canvas", fields, pointer, drawSettings } \(Click pos) -> when pointer $ onClick pos ]
           , bar
           ]
+
+      previewBoard fields =
+        let
+          field = NonEmptyList.head fields
+        in
+          HH.div
+            [ cls "board game-preview"
+            , HPA.hidden "true"
+            , HP.style $ "aspect-ratio: " <> show (Field.width field) <> " / " <> show (Field.height field)
+            ]
+            [ HH.slot_ _preview unit fieldComponent { canvasId: "preview-canvas", fields, pointer: false, drawSettings: previewDrawSettings drawSettings } ]
 
       continueButton :: LocalGame -> _
       continueButton game =
@@ -641,6 +732,6 @@ appComponent =
               , drawSettings
               }
               handleSidePanel
-          , HH.main [ cls "main-area" ] [ content ]
+          , HH.main [ cls "main-area" ] $ [ content ] <> foldMap (pure <<< previewBoard) (preview >>= previewFields)
           ]
       ]

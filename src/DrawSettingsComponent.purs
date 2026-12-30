@@ -144,7 +144,7 @@ drawSettingsComponent =
                   ]
               , HH.div
                   [ cls "board preview" ]
-                  [ HH.slot_ _preview unit fieldComponent { fields: previewFields, pointer: false, drawSettings: withColors colors settings } ]
+                  [ HH.slot_ _preview unit fieldComponent { canvasId: "canvas", fields: previewFields, pointer: false, drawSettings: withColors colors settings } ]
               ]
           , HH.div
               [ cls "actions" ]
