@@ -28,6 +28,7 @@ type Input =
   { player :: Maybe Message.Player
   -- | Whether there is a game to save.
   , canSave :: Boolean
+  , sound :: Boolean
   }
 
 data Output
@@ -36,12 +37,13 @@ data Output
   | SignOut
   | OpenDrawSettings
   | SaveSgf
+  | SetSound Boolean
 
 popoverId :: String
 popoverId = "menu-list"
 
 menuComponent :: forall query m. MonadAff m => H.Component query Input Output m
-menuComponent = Hooks.component \{ outputToken } { player, canSave } -> Hooks.do
+menuComponent = Hooks.component \{ outputToken } { player, canSave, sound } -> Hooks.do
   rememberMe /\ rememberMeId <- Hooks.useState true
   testName /\ testNameId <- Hooks.useState ""
   let
@@ -57,6 +59,17 @@ menuComponent = Hooks.component \{ outputToken } { player, canSave } -> Hooks.do
         , HE.onClick $ const $ Hooks.raise outputToken output
         ]
         [ HH.text label ]
+
+    checkbox label checked onChange =
+      HH.label
+        [ cls "menu-checkbox" ]
+        [ HH.input
+            [ HP.type_ HP.InputCheckbox
+            , HP.checked checked
+            , HE.onChecked onChange
+            ]
+        , HH.text label
+        ]
 
     signIn =
       if testBuild then
@@ -74,15 +87,7 @@ menuComponent = Hooks.component \{ outputToken } { player, canSave } -> Hooks.do
         [ item "Sign out" false SignOut ]
       else
         [ signIn
-        , HH.label
-            [ cls "menu-checkbox" ]
-            [ HH.input
-                [ HP.type_ HP.InputCheckbox
-                , HP.checked rememberMe
-                , HE.onChecked $ Hooks.put rememberMeId
-                ]
-            , HH.text "Remember me"
-            ]
+        , checkbox "Remember me" rememberMe $ Hooks.put rememberMeId
         ]
 
   Hooks.pure $ HH.div
@@ -102,6 +107,7 @@ menuComponent = Hooks.component \{ outputToken } { player, canSave } -> Hooks.do
         ]
         $ accountItems <>
             [ HH.hr_
+            , checkbox "Sound" sound $ Hooks.raise outputToken <<< SetSound
             , item "Drawing settings" false OpenDrawSettings
             , item "Save SGF" (not canSave) SaveSgf
             ]

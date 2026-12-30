@@ -169,6 +169,9 @@ drawSettingsKey = "draw-settings"
 darkColorsKey :: String
 darkColorsKey = "dark-colors"
 
+soundKey :: String
+soundKey = "sound"
+
 localGameKey :: String
 localGameKey = "local-game"
 
@@ -203,6 +206,7 @@ appComponent =
     watchingGameId /\ watchingGameIdId <- Hooks.useState input.watchingGameId
     savedDrawSettings /\ drawSettingsId <- UsePersistentState.usePersistentState drawSettingsKey defaultDrawSettings
     darkColors /\ darkColorsId <- UsePersistentState.usePersistentState darkColorsKey defaultDarkColors
+    sound /\ soundId <- UsePersistentState.usePersistentState soundKey true
     dark <- useDarkTheme
     savedLocalGame /\ savedLocalGameId <- UsePersistentState.usePersistentState localGameKey (Nothing :: Maybe PersistentLocalGame)
     screen /\ screenId <- Hooks.useState HomeScreen
@@ -215,6 +219,10 @@ appComponent =
     preview /\ previewId <- Hooks.useState (Nothing :: Maybe Preview)
 
     let
+      moveSound = do
+        enabled <- Hooks.get soundId
+        when enabled $ liftEffect playMoveSound
+
       -- Shows the local game and saves it so it can be restored later.
       putLocalGame game = do
         Hooks.put screenId $ LocalGameScreen game
@@ -241,7 +249,7 @@ appComponent =
 
       playLocalGame isAllowed pos = do
         step <- updateLocalGame \now game -> if isAllowed game then LocalGame.play pos now game else Nothing
-        when (isJust step) $ liftEffect playMoveSound
+        when (isJust step) moveSound
         pure step
 
     ai <- useAI $ playLocalGame LocalGame.isAITurn
@@ -500,7 +508,7 @@ appComponent =
         Message.PutPointResponse gameId { coordinate: { x, y }, player } _ timeLeft ->
           case screen of
             OnlineGameScreen game | game.gameId == gameId -> do
-              liftEffect playMoveSound
+              moveSound
               now <- liftEffect Now.now
               Hooks.put screenId $ OnlineGameScreen game
                 { puttingTime = now
@@ -663,6 +671,7 @@ appComponent =
           liftEffect $ setCookie "kropki=; Path=/; Expires=Thu, 01 Jan 1970 00:00:01 GMT;"
         Menu.OpenDrawSettings -> navigate Route.DrawSettings
         Menu.SaveSgf -> saveSgf
+        Menu.SetSound enabled -> UsePersistentState.put soundKey soundId enabled
 
       handleSidePanel = case _ of
         SidePanel.WatchGame gameId -> when (Just gameId /= watchingGameId) $ open $ Route.Game gameId
@@ -783,7 +792,7 @@ appComponent =
                     $ (if connected then [] else [ HH.span [ cls "reconnecting" ] [ HH.text "Reconnecting…" ] ])
                         <> (if registrationExpired then [ HH.span [ cls "reconnecting" ] [ HH.text "Please sign in again" ] ] else [])
                         <> gameActions
-                        <> [ HH.slot _menu unit Menu.menuComponent { player: activePlayer, canSave: isJust $ screenFields screen } handleMenu ]
+                        <> [ HH.slot _menu unit Menu.menuComponent { player: activePlayer, canSave: isJust $ screenFields screen, sound } handleMenu ]
                 ]
       , HH.div
           [ cls "main-content" ]
