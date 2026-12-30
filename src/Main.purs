@@ -9,7 +9,7 @@ import Connection as Connection
 import Control.Coroutine as CR
 import Control.Monad.Trans.Class (lift)
 import Data.Foldable (for_)
-import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Maybe (Maybe(..), fromMaybe, isNothing)
 import Data.Newtype (wrap)
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
@@ -42,12 +42,14 @@ main = do
   -- The state survives a reload.
   previousRoute <- Route.fromForeign <$> (History.state =<< Window.history window)
   let
-    maybeGameId = URLSearchParams.get "game" searchParams
     maybeAuth = Tuple <$> URLSearchParams.get "code" searchParams <*> URLSearchParams.get "state" searchParams
-    initialRoute = case maybeGameId of
-      Just gameId -> Route.Game gameId
+    initialRoute = case Route.fromParams searchParams of
+      Just route -> route
       Nothing | previousRoute == Just Route.LocalGame -> Route.LocalGame
       Nothing -> Route.Home
+    maybeGameId = case initialRoute of
+      Route.Game gameId -> Just gameId
+      _ -> Nothing
   Route.replace initialRoute $ URLSearchParams.delete "code" $ URLSearchParams.delete "state" searchParams
 
   HA.runHalogenAff do
@@ -73,7 +75,8 @@ main = do
 
       void $ H.liftEffect $ HS.subscribe io.messages $ Connection.send connectionRef
 
-      when (initialRoute == Route.LocalGame) $ void $ lift $ io.query $ H.mkTell $ OpenRoute Route.LocalGame
+      -- The game is requested already.
+      when (isNothing maybeGameId) $ void $ lift $ io.query $ H.mkTell $ OpenRoute initialRoute
 
       popStateListener <- H.liftEffect $ EET.eventListener \ev ->
         for_ (PopStateEvent.fromEvent ev) \pse -> do

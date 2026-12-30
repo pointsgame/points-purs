@@ -6,6 +6,7 @@ module SidePanelComponent
 
 import Prelude
 
+import ConfigMeta (configMeta)
 import Data.Array as Array
 import Data.Foldable (elem, foldMap, traverse_)
 import Data.Int (round)
@@ -45,6 +46,7 @@ data Output
   | PreviewLocalGame
   -- | The cursor isn't on a game anymore.
   | HidePreview
+  | OpenProfile Message.PlayerId
 
 type Input =
   { activePlayerId :: Maybe Message.PlayerId
@@ -56,6 +58,7 @@ type Input =
   -- | What is shown now.
   , shownGameId :: Maybe Message.GameId
   , localGameShown :: Boolean
+  , shownPlayerId :: Maybe Message.PlayerId
   , drawSettings :: DrawSettings
   }
 
@@ -165,7 +168,7 @@ sidePanelComponent =
               -- With the keys the cursor leaves a row when it moves or disappears.
               [ HK.div_ games ]
           , section "Open games" openGames
-          , section "Players" $ playerRows input.players
+          , section "Players" $ playerRows input.shownPlayerId input.players (raise <<< OpenProfile)
           ]
       ]
 
@@ -221,42 +224,26 @@ highVolatilityThreshold :: Number
 highVolatilityThreshold = 0.06
 
 -- | Players with an uncertain rating go last.
-playerRows :: forall w i. Message.Players -> Array (HH.HTML w i)
-playerRows players =
+playerRows :: forall w i. Maybe Message.PlayerId -> Message.Players -> (Message.PlayerId -> i) -> Array (HH.HTML w i)
+playerRows shownPlayerId players onOpen =
   let
-    sorted = Array.sortBy (comparing (Down <<< _.rating)) $ map snd (Map.toUnfoldableUnordered players :: Array _)
-    { yes: uncertain, no: certain } = Array.partition (\player -> player.volatility >= highVolatilityThreshold) sorted
+    sorted = Array.sortBy (comparing (Down <<< _.rating <<< snd)) $ Map.toUnfoldableUnordered players
+    { yes: uncertain, no: certain } = Array.partition (\(Tuple _ player) -> player.volatility >= highVolatilityThreshold) sorted
     format digits = toStringWith $ fixed digits
-    render element player = staticRow
-      ( "Rating: " <> format 2 player.rating
-          <> "\nDeviation: "
-          <> format 2 player.deviation
-          <> "\nVolatility: "
-          <> format 5 player.volatility
-      )
-      [ HH.text $ Message.displayName player ]
-      [ element [ HH.text $ show $ round player.rating ] ]
+    render element (Tuple playerId player) =
+      HH.button
+        [ cls "roster-row"
+        , HP.type_ HP.ButtonButton
+        , HP.title $ "Rating: " <> format 2 player.rating
+            <> "\nDeviation: "
+            <> format 2 player.deviation
+            <> "\nVolatility: "
+            <> format 5 player.volatility
+        , HP.attr (wrap "aria-current") $ show $ shownPlayerId == Just playerId
+        , HE.onClick $ const $ onOpen playerId
+        ]
+        $ rowContent
+            [ HH.text $ Message.displayName player ]
+            [ element [ HH.text $ show $ round player.rating ] ]
   in
     map (render HH.span_) certain <> map (render HH.i_) uncertain
-
-openingSymbol :: Message.Opening -> String
-openingSymbol Message.Cross = "x"
-openingSymbol Message.TripleCross = "𝈛"
-openingSymbol Message.QuadrupleCross = "⁜"
-openingSymbol Message.Custom = "✎"
-
--- | The size with the opening and whatever else is given, and the time.
-configMeta :: forall w i. Message.GameConfig -> Array (HH.HTML w i) -> Array (HH.HTML w i)
-configMeta { size, time, opening } extra =
-  let
-    minutes = time.total / 60
-    seconds = time.total `mod` 60
-    pad = if seconds < 10 then "0" else ""
-    controlSymbol = case time.control of
-      Message.Fischer -> "+"
-      Message.Delay -> "d"
-  in
-    [ HH.text $ show size.width <> "x" <> show size.height <> "|" <> openingSymbol opening ] <> extra <>
-      [ HH.br_
-      , HH.text $ show minutes <> ":" <> pad <> show seconds <> controlSymbol <> show time.increment
-      ]

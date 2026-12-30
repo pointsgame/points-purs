@@ -2,6 +2,7 @@
 module Route
   ( Route(..)
   , fromForeign
+  , fromParams
   , push
   , replace
   ) where
@@ -10,10 +11,11 @@ import Prelude
 
 import Data.Argonaut (class DecodeJson, class EncodeJson, Json, JsonDecodeError(..), decodeJson, encodeJson, jsonEmptyObject, (.:), (:=), (~>))
 import Data.Either (Either(..), hush)
-import Data.Maybe (Maybe(..))
+import Data.Int as Int
+import Data.Maybe (Maybe(..), maybe)
 import Effect (Effect)
 import Foreign (Foreign, unsafeFromForeign, unsafeToForeign)
-import Message (GameId)
+import Message (GameId, PlayerId)
 import Web.HTML as HTML
 import Web.HTML.History as History
 import Web.HTML.Location as Location
@@ -25,6 +27,8 @@ data Route
   | Game GameId
   | LocalGame
   | DrawSettings
+  -- | A player and the page of their games, starting from 0.
+  | Profile PlayerId Int
 
 derive instance Eq Route
 
@@ -37,6 +41,7 @@ instance EncodeJson Route where
     Game gameId -> page "Game" $ "gameId" := gameId ~> jsonEmptyObject
     LocalGame -> page "LocalGame" jsonEmptyObject
     DrawSettings -> page "DrawSettings" jsonEmptyObject
+    Profile playerId number -> page "Profile" $ "playerId" := playerId ~> "gamesPage" := number ~> jsonEmptyObject
     where
     page name rest = "page" := (name :: String) ~> rest
 
@@ -49,11 +54,32 @@ instance DecodeJson Route where
       "Game" -> Game <$> obj .: "gameId"
       "LocalGame" -> pure LocalGame
       "DrawSettings" -> pure DrawSettings
+      "Profile" -> Profile <$> obj .: "playerId" <*> obj .: "gamesPage"
       other -> Left $ UnexpectedValue $ encodeJson other
 
 -- | Reads the state of a history entry.
 fromForeign :: Foreign -> Maybe Route
 fromForeign state = hush $ decodeJson (unsafeFromForeign state :: Json)
+
+-- | Reads the parameters of an address. Only games and profiles have them, so
+-- | that they can be linked to.
+fromParams :: URLSearchParams.URLSearchParams -> Maybe Route
+fromParams params = case URLSearchParams.get "game" params, URLSearchParams.get "player" params of
+  Just gameId, _ -> Just $ Game gameId
+  _, Just playerId -> Just $ Profile playerId $ maybe 0 (max 0 <<< (_ - 1)) $ Int.fromString =<< URLSearchParams.get "page" params
+  _, _ -> Nothing
+
+toParams :: Route -> URLSearchParams.URLSearchParams -> URLSearchParams.URLSearchParams
+toParams route params =
+  let
+    others = URLSearchParams.delete "game" $ URLSearchParams.delete "player" $ URLSearchParams.delete "page" params
+  in
+    case route of
+      Game gameId -> URLSearchParams.set "game" gameId others
+      Profile playerId number ->
+        (if number == 0 then identity else URLSearchParams.set "page" (show $ number + 1))
+          $ URLSearchParams.set "player" playerId others
+      _ -> others
 
 title :: History.DocumentTitle
 title = History.DocumentTitle "kropki"
@@ -68,14 +94,9 @@ push route = do
   path <- Location.pathname location
   let
     -- A game is shown again after going back to it or reconnecting, and that
-    -- must not add entries.
-    alreadyThere = case route of
-      Game gameId -> URLSearchParams.get "game" params == Just gameId
-      _ -> false
-    newParams = case route of
-      Game gameId -> URLSearchParams.set "game" gameId params
-      _ -> URLSearchParams.delete "game" params
-  unless alreadyThere $ History.pushState (toForeign route) title (toUrl path newParams) history
+    -- must not add entries. The same goes for clicking a player again.
+    alreadyThere = fromParams params == Just route
+  unless alreadyThere $ History.pushState (toForeign route) title (toUrl path $ toParams route params) history
 
 -- | Replaces the current history entry.
 replace :: Route -> URLSearchParams.URLSearchParams -> Effect Unit

@@ -48,6 +48,8 @@ import OnlineGame (OnlineGame)
 import OnlineGame as OnlineGame
 import Opening as Opening
 import Player (Player(..))
+import Profile (Profile)
+import Profile as Profile
 import Render (DrawSettings, defaultDrawSettings)
 import Route (Route)
 import Route as Route
@@ -90,6 +92,7 @@ data Screen
   | OnlineGameScreen OnlineGame
   | LocalGameScreen LocalGame
   | DrawSettingsScreen
+  | ProfileScreen Profile
 
 -- | The nickname the player is asked for.
 type NicknamePrompt =
@@ -309,6 +312,23 @@ appComponent =
         Hooks.put watchingGameIdId Nothing
         for_ oldGameId $ send <<< Message.UnsubscribeRequest
 
+      -- Requests the shown page of the shown profile.
+      loadProfile = do
+        currentScreen <- Hooks.get screenId
+        case currentScreen of
+          ProfileScreen profile -> do
+            isConnected <- Hooks.get connectedId
+            Hooks.put screenId $ ProfileScreen profile { loading = if isConnected then Profile.Requested else Profile.NotRequested }
+            send $ Message.GetProfileRequest profile.playerId profile.page
+          _ -> pure unit
+
+      -- Something has changed in the profiles of the given players.
+      refreshProfile playerIds = do
+        currentScreen <- Hooks.get screenId
+        case currentScreen of
+          ProfileScreen profile | Array.elem profile.playerId playerIds -> loadProfile
+          _ -> pure unit
+
       open route = do
         unsubscribe
         case route of
@@ -326,6 +346,11 @@ appComponent =
                 showLocalGame game
               Nothing -> Hooks.put screenId HomeScreen
           Route.DrawSettings -> Hooks.put screenId DrawSettingsScreen
+          Route.Profile playerId page -> do
+            Hooks.modify_ screenId \oldScreen -> ProfileScreen case oldScreen of
+              ProfileScreen profile | profile.playerId == playerId -> profile { page = page }
+              _ -> Profile.init playerId page
+            loadProfile
 
       navigate route = do
         open route
@@ -401,6 +426,9 @@ appComponent =
                 Hooks.put screenId HomeScreen
                 send $ Message.SubscribeRequest gameId
               _ -> Hooks.put watchingGameIdId Nothing
+          case screen of
+            ProfileScreen { loading } | loading /= Profile.Failed -> loadProfile
+            _ -> pure unit
         Message.PingResponse -> pure unit
         Message.GameInitResponse gameId game moves _ drawOffer timeLeft result ->
           if Just gameId == watchingGameId then do
@@ -492,6 +520,7 @@ appComponent =
           Hooks.modify_ screenId $ case _ of
             OnlineGameScreen game -> OnlineGameScreen $ rename game
             other -> other
+          refreshProfile [ playerId ]
         Message.NicknameAvailableResponse nickname available ->
           -- An available nickname might be taken by the time it's chosen.
           Hooks.modify_ nicknamePromptId $ map \prompt ->
@@ -503,11 +532,20 @@ appComponent =
           Hooks.modify_ playersId
             $ Map.update (const $ Just redPlayer) redPlayerId
                 <<< Map.update (const $ Just blackPlayer) blackPlayerId
+          -- The game that has just finished is there.
+          refreshProfile [ redPlayerId, blackPlayerId ]
+        Message.ProfileResponse content ->
+          Hooks.modify_ screenId case _ of
+            ProfileScreen profile -> ProfileScreen $ Profile.receive content profile
+            other -> other
 
     Hooks.useQuery queryToken case _ of
       OpenRoute route a -> open route $> Just a
       Disconnected a -> do
         Hooks.put connectedId false
+        Hooks.modify_ screenId case _ of
+          ProfileScreen profile | profile.loading == Profile.Requested -> ProfileScreen profile { loading = Profile.Failed }
+          other -> other
         -- The subscription is gone with the connection.
         hidePreview
         pure $ Just a
@@ -613,6 +651,7 @@ appComponent =
         SidePanel.PreviewGame gameId -> previewGame gameId
         SidePanel.PreviewLocalGame -> previewLocalGame
         SidePanel.HidePreview -> hidePreview
+        SidePanel.OpenProfile playerId -> navigate $ Route.Profile playerId 0
 
       showMove move = browseHistory (History.showMove move)
 
@@ -686,6 +725,10 @@ appComponent =
             UsePersistentState.put drawSettingsKey drawSettingsId settings.drawSettings
             UsePersistentState.put darkColorsKey darkColorsId settings.darkColors
             navigate Route.Home
+        ProfileScreen profile -> Profile.profilePage drawSettings profile case _ of
+          Profile.OpenPage page -> navigate $ Route.Profile profile.playerId page
+          Profile.OpenGame gameId -> open $ Route.Game gameId
+          Profile.Retry -> loadProfile
         HomeScreen ->
           HH.slot _createGame unit CreateGame.createGameComponent { activePlayerId, openGames } case _ of
             CreateGame.CreateGame config color -> send $ Message.CreateRequest config $ wrap color
@@ -729,6 +772,9 @@ appComponent =
               , localGameShown: case screen of
                   LocalGameScreen _ -> true
                   _ -> false
+              , shownPlayerId: case screen of
+                  ProfileScreen { playerId } -> Just playerId
+                  _ -> Nothing
               , drawSettings
               }
               handleSidePanel

@@ -22,6 +22,10 @@ newtype JsonInstant = JsonInstant Instant
 
 derive instance Newtype JsonInstant _
 
+derive newtype instance Eq JsonInstant
+
+derive newtype instance Show JsonInstant
+
 instance DecodeJson JsonInstant where
   decodeJson json = decodeJson json >>= (map wrap <<< Maybe.maybe (Left $ UnexpectedValue json) pure <<< Instant.instant <<< wrap)
 
@@ -200,6 +204,22 @@ winner = case _ of
   WinGameResult color _ -> Maybe.Just $ unwrap color
   DrawGameResult _ -> Maybe.Nothing
 
+-- | A finished game.
+type PlayedGame = { gameId :: GameId, game :: Game, startTime :: JsonInstant, result :: GameResult }
+
+-- | A player with a page of their finished games.
+type Profile =
+  { playerId :: PlayerId
+  -- | Starts from 0, which has the latest games.
+  , page :: Int
+  -- | There is nothing if the player doesn't exist.
+  , player :: Maybe Player
+  -- | How many games there are on all pages.
+  , gamesCount :: Int
+  , pagesCount :: Int
+  , games :: Array PlayedGame
+  }
+
 data Request
   = GetAuthUrlRequest Boolean
   | AuthRequest String String String
@@ -216,6 +236,8 @@ data Request
   -- | The nickname and the registration from the response that asked for it.
   | ChooseNicknameRequest String (Maybe String)
   | CheckNicknameRequest String
+  -- | The player and the page of their games.
+  | GetProfileRequest PlayerId Int
 
 derive instance Generic Request _
 
@@ -239,6 +261,7 @@ instance EncodeJson Request where
   encodeJson (DrawRequest gameId) = "command" := "Draw" ~> "gameId" := gameId ~> jsonEmptyObject
   encodeJson (ChooseNicknameRequest nickname registration) = "command" := "ChooseNickname" ~> "nickname" := nickname ~> "registration" :=? registration ~>? jsonEmptyObject
   encodeJson (CheckNicknameRequest nickname) = "command" := "CheckNickname" ~> "nickname" := nickname ~> jsonEmptyObject
+  encodeJson (GetProfileRequest playerId page) = "command" := "GetProfile" ~> "playerId" := playerId ~> "page" := page ~> jsonEmptyObject
 
 data Response
   = InitResponse (Maybe PlayerId) (Map PlayerId Player) (Map GameId OpenGame) (Map GameId Game)
@@ -262,6 +285,7 @@ data Response
   | NicknameChangedResponse PlayerId Player
   | NicknameAvailableResponse String Boolean
   | RatingsUpdatedResponse GameId PlayerId Player PlayerId Player
+  | ProfileResponse Profile
 
 derive instance Generic Response _
 
@@ -307,4 +331,5 @@ instance DecodeJson Response where
       "NicknameChanged" -> NicknameChangedResponse <$> obj .: "playerId" <*> obj .: "player"
       "NicknameAvailable" -> NicknameAvailableResponse <$> obj .: "nickname" <*> obj .: "available"
       "RatingsUpdated" -> RatingsUpdatedResponse <$> obj .: "gameId" <*> obj .: "redPlayerId" <*> obj .: "redPlayer" <*> obj .: "blackPlayerId" <*> obj .: "blackPlayer"
+      "Profile" -> ProfileResponse <$> decodeJson json
       other -> Left $ UnexpectedValue $ encodeJson other
