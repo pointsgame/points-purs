@@ -3,6 +3,7 @@ module Profile
   ( Profile
   , Loading(..)
   , Output(..)
+  , hasGame
   , init
   , profilePage
   , receive
@@ -13,10 +14,13 @@ import Prelude
 import ConfigMeta (configMeta)
 import Data.Array as Array
 import Data.DateTime.Instant as Instant
+import Data.Foldable (any)
 import Data.Int (round)
 import Data.Maybe (Maybe(..))
 import Data.Newtype (unwrap)
+import Data.Tuple (Tuple(..))
 import Halogen.HTML as HH
+import Halogen.HTML.Elements.Keyed as HK
 import Halogen.HTML.Events as HE
 import Halogen.HTML.Properties as HP
 import Halogen.HTML.Properties.ARIA as HPA
@@ -25,6 +29,7 @@ import Message as Message
 import Player (Player(..))
 import PlayerDot (playerDot)
 import Render (DrawSettings)
+import UsePreview (Hover)
 
 foreign import formatDateTime :: Number -> String
 
@@ -62,8 +67,12 @@ receive content profile
   | content.playerId == profile.playerId && content.page == profile.page = profile { loading = Received, content = Just content }
   | otherwise = profile
 
-profilePage :: forall w i. DrawSettings -> Profile -> (Output -> i) -> HH.HTML w i
-profilePage drawSettings profile onOutput = page
+-- | Whether the game is in the shown list.
+hasGame :: Message.GameId -> Profile -> Boolean
+hasGame gameId profile = any (any (eq gameId <<< _.gameId) <<< _.games) profile.content
+
+profilePage :: forall w i. DrawSettings -> Profile -> (Message.GameId -> Hover i) -> (Output -> i) -> HH.HTML w i
+profilePage drawSettings profile previewable onOutput = page
   [ case profile.content of
       Nothing -> card "profile" "Player" status
       Just { player: Nothing } -> card "profile" "Player" [ hint "There is no such player." ]
@@ -98,7 +107,8 @@ profilePage drawSettings profile onOutput = page
   gamesList { games }
     | Array.null games = [ hint "There are no finished games here." ]
     | otherwise =
-        [ HH.div
+        -- With the keys the cursor leaves a row when it moves.
+        [ HK.div
             -- The previous page stays until the next one is received.
             [ cls "profile-games", HPA.busy $ show $ profile.loading == Requested ]
             $ map gameRow games
@@ -108,9 +118,15 @@ profilePage drawSettings profile onOutput = page
     let
       color = if game.redPlayerId == profile.playerId then Red else Black
       outcome = resultText color result
+      { onEnter, onLeave } = previewable gameId
     in
-      HH.button
-        [ cls "profile-game", HP.type_ HP.ButtonButton, HE.onClick $ const $ onOutput $ OpenGame gameId ]
+      Tuple gameId $ HH.button
+        [ cls "profile-game"
+        , HP.type_ HP.ButtonButton
+        , HE.onClick $ const $ onOutput $ OpenGame gameId
+        , HE.onMouseEnter $ const onEnter
+        , HE.onMouseLeave $ const onLeave
+        ]
         [ HH.span
             [ cls "profile-result" ]
             [ HH.strong [ cls outcome.class ] [ HH.text outcome.text ], HH.text $ " " <> outcome.reason ]

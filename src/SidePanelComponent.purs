@@ -8,20 +8,16 @@ import Prelude
 
 import ConfigMeta (configMeta)
 import Data.Array as Array
-import Data.Foldable (elem, foldMap, traverse_)
+import Data.Foldable (elem, foldMap)
 import Data.Int (round)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), isJust, isNothing, maybe)
 import Data.Newtype (unwrap, wrap)
 import Data.Number.Format (fixed, toStringWith)
 import Data.Ord.Down (Down(..))
-import Data.Time.Duration (Milliseconds(..))
 import Data.Tuple (Tuple(..), snd)
 import Data.Tuple.Nested ((/\))
-import Effect.Aff as Aff
-import Effect.Aff.Class (class MonadAff, liftAff)
-import Effect.Class (liftEffect)
-import Effect.Ref as Ref
+import Effect.Aff.Class (class MonadAff)
 import Halogen as H
 import Halogen.HTML as HH
 import Halogen.HTML.Elements.Keyed as HK
@@ -35,6 +31,7 @@ import Player (Player(..))
 import PlayerDot (playerDot)
 import Render (DrawSettings)
 import UseConfirmation (useConfirmation)
+import UsePreview (Hover, usePreview)
 
 data Output
   = WatchGame Message.GameId
@@ -62,35 +59,15 @@ type Input =
   , drawSettings :: DrawSettings
   }
 
--- | How long the cursor has to stay on a game to preview it, so nothing is
--- | requested for the games it only passes by.
-previewDelay :: Milliseconds
-previewDelay = Milliseconds 150.0
-
 sidePanelComponent :: forall query m. MonadAff m => H.Component query Input Output m
 sidePanelComponent =
   Hooks.component \{ outputToken } input -> Hooks.do
     collapsed /\ collapsedId <- Hooks.useState false
     removal <- useConfirmation
     joining <- useConfirmation
-    _ /\ previewTimerRef <- Hooks.useRef Nothing
+    let raise = Hooks.raise outputToken
+    previewable <- usePreview raise $ raise HidePreview
     let
-      raise = Hooks.raise outputToken
-
-      hidePreview = do
-        traverse_ Hooks.kill =<< liftEffect (Ref.read previewTimerRef)
-        raise HidePreview
-
-      previewable preview =
-        { onEnter: do
-            hidePreview
-            timer <- Hooks.fork do
-              liftAff $ Aff.delay previewDelay
-              raise preview
-            liftEffect $ Ref.write (Just timer) previewTimerRef
-        , onLeave: hidePreview
-        }
-
       localGame = input.localGame # foldMap \{ config, withAI } ->
         [ confirmableRow
             { kind: "roster-remove"
@@ -175,7 +152,7 @@ sidePanelComponent =
 section :: forall w i. String -> Array (HH.HTML w i) -> HH.HTML w i
 section title rows = HH.section_ $ [ HH.h2 [ cls "roster-header" ] [ HH.text title ] ] <> rows
 
-clickableRow :: forall w i. Boolean -> { onEnter :: i, onLeave :: i } -> Array (HH.HTML w i) -> Array (HH.HTML w i) -> i -> HH.HTML w i
+clickableRow :: forall w i. Boolean -> Hover i -> Array (HH.HTML w i) -> Array (HH.HTML w i) -> i -> HH.HTML w i
 clickableRow current { onEnter, onLeave } name meta action =
   HH.button
     [ cls "roster-row"

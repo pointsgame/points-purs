@@ -59,6 +59,7 @@ import Type.Proxy (Proxy(..))
 import UseAI (useAI)
 import UseConfirmation (useConfirmation)
 import UseDarkTheme (useDarkTheme)
+import UsePreview (usePreview)
 import UsePersistentState as UsePersistentState
 import Web.Event.Event as Event
 import Web.Event.EventTarget as EET
@@ -124,6 +125,12 @@ isPreviewOf :: Message.GameId -> Preview -> Boolean
 isPreviewOf gameId = case _ of
   OnlinePreview gameId' _ -> gameId' == gameId
   LocalPreview _ -> false
+
+-- | Whether the game is in the list of the shown profile.
+isInProfile :: Message.GameId -> Screen -> Boolean
+isInProfile gameId = case _ of
+  ProfileScreen profile -> Profile.hasGame gameId profile
+  _ -> false
 
 -- | A preview is too small for thick lines and readable coordinates.
 previewDrawSettings :: DrawSettings -> DrawSettings
@@ -280,8 +287,11 @@ appComponent =
         hidePreview
         isConnected <- Hooks.get connectedId
         isWatched <- eq (Just gameId) <$> Hooks.get watchingGameIdId
+        -- The game might have left the list since the cursor entered it, and then
+        -- nothing would hide the preview.
         isOngoing <- Map.member gameId <$> Hooks.get gamesId
-        when (isConnected && isOngoing && not isWatched) do
+        isListed <- isInProfile gameId <$> Hooks.get screenId
+        when (isConnected && (isOngoing || isListed) && not isWatched) do
           send $ Message.SubscribeRequest gameId
           Hooks.put previewId $ Just $ OnlinePreview gameId Nothing
 
@@ -295,6 +305,13 @@ appComponent =
           LocalGameScreen _ -> pure unit
           _ -> for_ (saved >>= LocalGame.fromPersistent now) $
             Hooks.put previewId <<< Just <<< LocalPreview <<< History.shownFields
+
+      previewIsInProfile = do
+        currentPreview <- Hooks.get previewId
+        currentScreen <- Hooks.get screenId
+        pure case currentPreview of
+          Just (OnlinePreview gameId _) -> isInProfile gameId currentScreen
+          _ -> false
 
       hidePreview = do
         currentPreview <- Hooks.get previewId
@@ -376,6 +393,8 @@ appComponent =
         case currentScreen of
           LocalGameScreen _ -> navigate Route.Home
           _ -> pure unit
+
+    previewable <- usePreview previewGame hidePreview
 
     Hooks.useLifecycleEffect do
       subscriptionId <- Hooks.subscribe $ HS.makeEmitter \push -> do
@@ -534,10 +553,14 @@ appComponent =
                 <<< Map.update (const $ Just blackPlayer) blackPlayerId
           -- The game that has just finished is there.
           refreshProfile [ redPlayerId, blackPlayerId ]
-        Message.ProfileResponse content ->
+        Message.ProfileResponse content -> do
+          wasListed <- previewIsInProfile
           Hooks.modify_ screenId case _ of
             ProfileScreen profile -> ProfileScreen $ Profile.receive content profile
             other -> other
+          -- The game might not be in the list anymore.
+          isListed <- previewIsInProfile
+          when (wasListed && not isListed) hidePreview
 
     Hooks.useQuery queryToken case _ of
       OpenRoute route a -> open route $> Just a
@@ -664,12 +687,16 @@ appComponent =
           , bar
           ]
 
-      previewBoard fields =
+      previewBoard shownPreview fields =
         let
           field = NonEmptyList.head fields
+          -- The preview must not cover the names in the list it's for.
+          besideProfile = case shownPreview of
+            OnlinePreview gameId _ -> isInProfile gameId screen
+            LocalPreview _ -> false
         in
           HH.div
-            [ cls "board game-preview"
+            [ cls $ "board game-preview" <> if besideProfile then " game-preview-right" else ""
             , HPA.hidden "true"
             , HP.style $ "aspect-ratio: " <> show (Field.width field) <> " / " <> show (Field.height field)
             ]
@@ -725,7 +752,7 @@ appComponent =
             UsePersistentState.put drawSettingsKey drawSettingsId settings.drawSettings
             UsePersistentState.put darkColorsKey darkColorsId settings.darkColors
             navigate Route.Home
-        ProfileScreen profile -> Profile.profilePage drawSettings profile case _ of
+        ProfileScreen profile -> Profile.profilePage drawSettings profile previewable case _ of
           Profile.OpenPage page -> navigate $ Route.Profile profile.playerId page
           Profile.OpenGame gameId -> open $ Route.Game gameId
           Profile.Retry -> loadProfile
@@ -778,6 +805,6 @@ appComponent =
               , drawSettings
               }
               handleSidePanel
-          , HH.main [ cls "main-area" ] $ [ content ] <> foldMap (pure <<< previewBoard) (preview >>= previewFields)
+          , HH.main [ cls "main-area" ] $ [ content ] <> foldMap (\shown -> foldMap (pure <<< previewBoard shown) $ previewFields shown) preview
           ]
       ]
