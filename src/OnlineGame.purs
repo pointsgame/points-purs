@@ -37,7 +37,7 @@ type OnlineGame =
   , puttingTime :: Instant
   , timeLeft :: Clocks
   -- | All positions starting with the current one. The last one already has the
-  -- | opening.
+  -- | opening, unless it's a custom one.
   , fields :: NonEmptyList Field
   -- | The number of the move which is shown instead of the latest one. New moves
   -- | don't change it.

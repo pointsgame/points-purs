@@ -210,6 +210,7 @@ openingSymbol :: Message.Opening -> String
 openingSymbol Message.Cross = "x"
 openingSymbol Message.TripleCross = "𝈛"
 openingSymbol Message.QuadrupleCross = "⁜"
+openingSymbol Message.Custom = "✎"
 
 -- | The size with the opening and whatever else is given, and the time.
 configMeta :: forall w i. Message.GameConfig -> Array (HH.HTML w i) -> Array (HH.HTML w i)

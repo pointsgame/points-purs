@@ -77,3 +77,22 @@ onlineGameSpec = describe "online game history" do
   it "has nothing to show before the first move" do
     let game = newGame <#> \g -> g { fields = NonEmptyList.singleton $ NonEmptyList.last g.fields }
     (_.shownMove <<< previous <$> game) `shouldEqual` Just Nothing
+
+  it "starts from a custom position with any order of moves" do
+    let
+      player = { nickname: "", rating: 0.0, deviation: 0.0, volatility: 0.0, bot: false }
+      config = { size: { width: 39, height: 32 }, time: { total: 60, increment: 5, control: Fischer }, opening: Custom }
+      move x y color = { coordinate: { x, y }, player: wrap color }
+      moves = [ move 5 5 Red, move 4 5 Black, move 6 5 Black, move 5 4 Black, move 5 6 Black, move 8 8 Red ]
+      start positionMoves = Instant.instant (Milliseconds 0.0) <#> \now -> OnlineGame.fromServer now ""
+        { redPlayerId: "red", blackPlayerId: "black", redPlayer: player, blackPlayer: player, config }
+        positionMoves
+        Nothing
+        { red: 0, black: 0, delay: 0 }
+        Nothing
+      game = start moves
+    (shownPoints <$> game) `shouldEqual` Just 6
+    (Field.scoreBlack <<< History.shownField <$> game) `shouldEqual` Just 1
+    (OnlineGame.canPlay (Just "black") <$> game) `shouldEqual` Just true
+    (OnlineGame.canPlay (Just "red") <$> game) `shouldEqual` Just false
+    (OnlineGame.canPlay (Just "red") <$> start []) `shouldEqual` Just true

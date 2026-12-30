@@ -37,17 +37,22 @@ fits _ _ _ = true
 -- | between the players starting with the first one, and there is an even
 -- | number of them, so the first player moves next.
 -- |
--- | Must only be called when `fits` holds.
+-- | Must only be called when `fits` holds. There is nothing to pick for a custom
+-- | position.
 moves :: Opening -> Int -> Int -> Effect (Array (Tuple Int Int))
 moves Cross = cross
 moves TripleCross = tripleCross
 moves QuadrupleCross = quadrupleCross
+moves Custom = \_ _ -> pure []
 
--- | The number of moves in the opening.
+-- | The number of moves in the opening. The ones of a custom position count as
+-- | moves of the game: they can be viewed one by one and are saved in the order
+-- | they were made, which matters when there are captures among them.
 movesCount :: Opening -> Int
 movesCount Cross = 4
 movesCount TripleCross = 8
 movesCount QuadrupleCross = 16
+movesCount Custom = 0
 
 -- | Picks a random offset for a pattern of the given size placed on a field of
 -- | the given size. The offset deviates from the center by at most a sixth of

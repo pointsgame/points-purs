@@ -94,7 +94,12 @@ type GameTime = { total :: Int, increment :: Int, control :: TimeControl }
 -- | The delay is what is left of it for the player to move.
 type TimeLeft = { red :: Int, black :: Int, delay :: Int }
 
-data Opening = Cross | TripleCross | QuadrupleCross
+data Opening
+  = Cross
+  | TripleCross
+  | QuadrupleCross
+  -- | A position given by the creator of the game.
+  | Custom
 
 derive instance Generic Opening _
 
@@ -107,12 +112,14 @@ instance EncodeJson Opening where
   encodeJson Cross = encodeJson "Cross"
   encodeJson TripleCross = encodeJson "TripleCross"
   encodeJson QuadrupleCross = encodeJson "QuadrupleCross"
+  encodeJson Custom = encodeJson "Custom"
 
 instance DecodeJson Opening where
   decodeJson json = decodeJson json >>= case _ of
     "Cross" -> Right Cross
     "TripleCross" -> Right TripleCross
     "QuadrupleCross" -> Right QuadrupleCross
+    "Custom" -> Right Custom
     other -> Left $ UnexpectedValue $ encodeJson other
 
 type GameConfig = { size :: FieldSize, time :: GameTime, opening :: Opening }

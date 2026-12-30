@@ -294,11 +294,13 @@ appComponent =
       subscriptionId <- Hooks.subscribe $ HS.makeEmitter \push -> do
         target <- Window.toEventTarget <$> HTML.window
         listener <- EET.eventListener \event -> do
-          -- Inputs use the arrows on their own, and so does the history slider.
+          -- Inputs use these keys on their own, and so does the history slider.
           let inInput = isJust $ Event.target event >>= HTMLInputElement.fromEventTarget
           for_ (KeyboardEvent.fromEvent event) \ke -> case KeyboardEvent.key ke of
             "ArrowLeft" | not inInput -> push $ browseHistory (History.browse (-1))
             "ArrowRight" | not inInput -> push $ browseHistory (History.browse 1)
+            "Home" | not inInput -> push $ browseHistory (History.showMove 0)
+            "End" | not inInput -> push $ browseHistory \game -> History.showMove (History.lastMove game) game
             "s" | KeyboardEvent.ctrlKey ke -> do
               Event.preventDefault event
               push saveSgf
