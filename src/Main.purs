@@ -8,6 +8,7 @@ import Connection (SocketEvent(..))
 import Connection as Connection
 import Control.Coroutine as CR
 import Control.Monad.Trans.Class (lift)
+import Data.Array as Array
 import Data.Foldable (for_)
 import Data.Maybe (Maybe(..), fromMaybe, isNothing)
 import Data.Newtype (wrap)
@@ -71,12 +72,46 @@ main = do
         maybeAuthCookie <- getItem "kropki_auth" =<< Window.localStorage window
         for_ maybeAuthCookie $ Connection.send connectionRef <<< Message.AuthRequest code state
 
+      -- Nothing is rendered until there is something to show on the opened page,
+      -- otherwise another one would flash before it. The connection is closed if
+      -- the server can't answer.
+      pendingEvents <-
+        let
+          collect isAnswer events = CR.await >>= \event -> do
+            let newEvents = Array.snoc events event
+            case event of
+              SocketMessage response | not $ isAnswer response -> collect isAnswer newEvents
+              _ -> pure newEvents
+        in
+          case initialRoute of
+            Route.Game _ -> collect
+              case _ of
+                Message.GameInitResponse _ _ _ _ _ _ _ -> true
+                _ -> false
+              []
+            Route.Profile playerId page -> do
+              H.liftEffect $ Connection.send connectionRef $ Message.GetProfileRequest playerId page
+              collect
+                case _ of
+                  Message.ProfileResponse _ -> true
+                  _ -> false
+                []
+            _ -> pure []
+
       io <- lift $ runUI appComponent input body
 
+      -- The game is shown when its message is handled.
+      when (isNothing maybeGameId) $ void $ lift $ io.query $ H.mkTell $ OpenRoute initialRoute
+
+      -- It's after opening the page because the profile is requested already.
       void $ H.liftEffect $ HS.subscribe io.messages $ Connection.send connectionRef
 
-      -- The game is requested already.
-      when (isNothing maybeGameId) $ void $ lift $ io.query $ H.mkTell $ OpenRoute initialRoute
+      let
+        handleEvent event = void $ io.query $ H.mkTell $ case event of
+          SocketMessage response -> ReceiveMessage response
+          SocketClosed -> Disconnected
+
+      lift $ for_ pendingEvents handleEvent
 
       popStateListener <- H.liftEffect $ EET.eventListener \ev ->
         for_ (PopStateEvent.fromEvent ev) \pse -> do
@@ -84,8 +119,4 @@ main = do
           Aff.launchAff_ $ void $ io.query $ H.mkTell $ OpenRoute route
       H.liftEffect $ EET.addEventListener (wrap "popstate") popStateListener false (Window.toEventTarget window)
 
-      CR.consumer \event -> do
-        void $ io.query $ H.mkTell $ case event of
-          SocketMessage response -> ReceiveMessage response
-          SocketClosed -> Disconnected
-        pure Nothing
+      CR.consumer \event -> handleEvent event $> Nothing
