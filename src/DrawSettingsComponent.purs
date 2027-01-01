@@ -29,10 +29,12 @@ import Halogen.Hooks as Hooks
 import Html (card, cls, fieldGroup, inputRow, page)
 import Player (Player(..))
 import Render (DrawSettings, defaultDrawSettings)
+import Translations (Translations)
 import Type.Proxy (Proxy(..))
 
 type Input =
-  { drawSettings :: DrawSettings
+  { i18n :: Translations
+  , drawSettings :: DrawSettings
   , darkColors :: BoardColors
   -- | Whether the dark theme is used. The colors of the current theme are
   -- | shown and changed.
@@ -81,6 +83,8 @@ drawSettingsComponent =
     settings /\ settingsId <- Hooks.useState input.drawSettings
     darkColors /\ darkColorsId <- Hooks.useState input.darkColors
     let
+      { i18n } = input
+
       set = Hooks.modify_ settingsId
 
       colors = if input.dark then darkColors else fromDrawSettings settings
@@ -110,48 +114,48 @@ drawSettingsComponent =
         ]
 
     Hooks.pure $ page
-      [ card "draw-settings" "Drawing settings"
+      [ card "draw-settings" i18n.drawingSettings
           [ HH.div
               [ cls "draw-settings-columns" ]
               [ HH.div_
-                  [ fieldGroup "Appearance"
-                      [ number "Grid thickness" (show settings.gridThickness) { min: 1.0, max: 5.0, step: 1.0 }
+                  [ fieldGroup i18n.appearance
+                      [ number i18n.gridThickness (show settings.gridThickness) { min: 1.0, max: 5.0, step: 1.0 }
                           $ traverse_ (\v -> set _ { gridThickness = v }) <<< Int.fromString
-                      , number "Point radius" (show settings.pointRadius) { min: 0.1, max: 5.0, step: 0.1 }
+                      , number i18n.pointRadius (show settings.pointRadius) { min: 0.1, max: 5.0, step: 0.1 }
                           $ traverse_ (\v -> set _ { pointRadius = v }) <<< Number.fromString
-                      , number "Opacity" (show settings.fillingAlpha) { min: 0.0, max: 1.0, step: 0.1 }
+                      , number i18n.opacity (show settings.fillingAlpha) { min: 0.0, max: 1.0, step: 0.1 }
                           $ traverse_ (\v -> set _ { fillingAlpha = v }) <<< Number.fromString
                       ]
-                  , fieldGroup "Options"
-                      [ checkbox "Full fill" settings.fullFill \v -> set _ { fullFill = v }
-                      , checkbox "Extended fill" settings.extendedFill \v -> set _ { extendedFill = v }
-                      , checkbox "Inner surroundings" settings.innerSurroundings \v -> set _ { innerSurroundings = v }
-                      , checkbox "Horizontal reflection" settings.hReflection \v -> set _ { hReflection = v }
-                      , checkbox "Vertical reflection" settings.vReflection \v -> set _ { vReflection = v }
+                  , fieldGroup i18n.options
+                      [ checkbox i18n.fullFill settings.fullFill \v -> set _ { fullFill = v }
+                      , checkbox i18n.extendedFill settings.extendedFill \v -> set _ { extendedFill = v }
+                      , checkbox i18n.innerSurroundings settings.innerSurroundings \v -> set _ { innerSurroundings = v }
+                      , checkbox i18n.horizontalReflection settings.hReflection \v -> set _ { hReflection = v }
+                      , checkbox i18n.verticalReflection settings.vReflection \v -> set _ { vReflection = v }
                       ]
                   ]
               , HH.div_
-                  [ fieldGroup (if input.dark then "Colors (dark theme)" else "Colors (light theme)")
-                      [ color "Grid" colors.gridColor \v -> setColors _ { gridColor = v }
+                  [ fieldGroup (if input.dark then i18n.colorsDark else i18n.colorsLight)
+                      [ color i18n.grid colors.gridColor \v -> setColors _ { gridColor = v }
                       , HH.div
                           [ cls "player-colors" ]
-                          [ color "First player" colors.redColor \v -> setColors _ { redColor = v }
+                          [ color i18n.firstPlayer colors.redColor \v -> setColors _ { redColor = v }
                           , HH.button
                               [ cls "btn swap-colors"
                               , HP.type_ HP.ButtonButton
-                              , HP.title "Swap colors"
-                              , HPA.label "Swap colors"
+                              , HP.title i18n.swapColors
+                              , HPA.label i18n.swapColors
                               , HE.onClick $ const $ setColors \old -> old { redColor = old.blackColor, blackColor = old.redColor }
                               ]
                               [ HH.text "⇅" ]
-                          , color "Second player" colors.blackColor \v -> setColors _ { blackColor = v }
+                          , color i18n.secondPlayer colors.blackColor \v -> setColors _ { blackColor = v }
                           ]
                       ]
-                  , fieldGroup "Coordinates"
-                      [ checkbox "Top" settings.coordsTop \v -> set _ { coordsTop = v }
-                      , checkbox "Right" settings.coordsRight \v -> set _ { coordsRight = v }
-                      , checkbox "Bottom" settings.coordsBottom \v -> set _ { coordsBottom = v }
-                      , checkbox "Left" settings.coordsLeft \v -> set _ { coordsLeft = v }
+                  , fieldGroup i18n.coordinates
+                      [ checkbox i18n.top settings.coordsTop \v -> set _ { coordsTop = v }
+                      , checkbox i18n.right settings.coordsRight \v -> set _ { coordsRight = v }
+                      , checkbox i18n.bottom settings.coordsBottom \v -> set _ { coordsBottom = v }
+                      , checkbox i18n.left settings.coordsLeft \v -> set _ { coordsLeft = v }
                       ]
                   ]
               , HH.div
@@ -165,13 +169,13 @@ drawSettingsComponent =
                   , HP.type_ HP.ButtonButton
                   , HE.onClick $ const $ Hooks.raise outputToken $ UpdateSettings { drawSettings: settings, darkColors }
                   ]
-                  [ HH.text "Update settings" ]
+                  [ HH.text i18n.updateSettings ]
               , HH.button
                   [ cls "btn"
                   , HP.type_ HP.ButtonButton
                   , HE.onClick $ const $ Hooks.put settingsId defaultDrawSettings *> Hooks.put darkColorsId defaultDarkColors
                   ]
-                  [ HH.text "Reset to default" ]
+                  [ HH.text i18n.resetToDefault ]
               ]
           ]
       ]

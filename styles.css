@@ -402,7 +402,8 @@ input[type="checkbox"] {
 }
 
 .menu-item,
-.menu-checkbox {
+.menu-checkbox,
+.menu-select {
   display: flex;
   align-items: center;
   gap: 0.5rem;
@@ -425,8 +426,13 @@ input[type="checkbox"] {
   background-color: var(--surface-muted);
 }
 
-.menu-checkbox {
+.menu-checkbox,
+.menu-select {
   color: var(--text-muted);
+}
+
+.menu-select {
+  justify-content: space-between;
 }
 
 /* ── Side panel ── */

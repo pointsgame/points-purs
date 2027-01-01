@@ -7,7 +7,8 @@ module MenuComponent
 import Prelude
 
 import Config (testBuild)
-import Data.Foldable (foldMap)
+import Data.Array as Array
+import Data.Foldable (foldMap, for_)
 import Data.Maybe (Maybe, isJust)
 import Data.Newtype (wrap)
 import Data.Tuple.Nested ((/\))
@@ -21,11 +22,16 @@ import Halogen.Hooks as Hooks
 import Halogen.Svg.Attributes as SA
 import Halogen.Svg.Elements as SE
 import Html (cls)
+import Language (Language)
+import Language as Language
 import Message as Message
+import Translations (Translations)
 import Web.UIEvent.KeyboardEvent as KeyboardEvent
 
 type Input =
-  { player :: Maybe Message.Player
+  { i18n :: Translations
+  , language :: Language
+  , player :: Maybe Message.Player
   -- | Whether there is a game to save.
   , canSave :: Boolean
   , sound :: Boolean
@@ -38,12 +44,13 @@ data Output
   | OpenDrawSettings
   | SaveSgf
   | SetSound Boolean
+  | SetLanguage Language
 
 popoverId :: String
 popoverId = "menu-list"
 
 menuComponent :: forall query m. MonadAff m => H.Component query Input Output m
-menuComponent = Hooks.component \{ outputToken } { player, canSave, sound } -> Hooks.do
+menuComponent = Hooks.component \{ outputToken } { i18n, language, player, canSave, sound } -> Hooks.do
   rememberMe /\ rememberMeId <- Hooks.useState true
   testName /\ testNameId <- Hooks.useState ""
   let
@@ -75,19 +82,19 @@ menuComponent = Hooks.component \{ outputToken } { player, canSave, sound } -> H
       if testBuild then
         HH.input
           [ HP.type_ HP.InputText
-          , HP.placeholder "Name"
+          , HP.placeholder i18n.testName
           , HP.value testName
           , HE.onValueInput $ Hooks.put testNameId
           , HE.onKeyDown \e -> when (KeyboardEvent.key e == "Enter") $ Hooks.raise outputToken $ SignInTest testName
           ]
-      else item "Sign in" false $ SignIn rememberMe
+      else item i18n.signIn false $ SignIn rememberMe
 
     accountItems =
       if isJust player then
-        [ item "Sign out" false SignOut ]
+        [ item i18n.signOut false SignOut ]
       else
         [ signIn
-        , checkbox "Remember me" rememberMe $ Hooks.put rememberMeId
+        , checkbox i18n.rememberMe rememberMe $ Hooks.put rememberMeId
         ]
 
   Hooks.pure $ HH.div
@@ -95,7 +102,7 @@ menuComponent = Hooks.component \{ outputToken } { player, canSave, sound } -> H
     [ HH.button
         [ cls "menu-trigger"
         , HP.type_ HP.ButtonButton
-        , HPA.label "Menu"
+        , HPA.label i18n.menu
         , HP.attr (wrap "popovertarget") popoverId
         ]
         $ foldMap (\{ nickname } -> [ HH.span [ cls "menu-player" ] [ HH.text nickname ] ]) player
@@ -107,9 +114,20 @@ menuComponent = Hooks.component \{ outputToken } { player, canSave, sound } -> H
         ]
         $ accountItems <>
             [ HH.hr_
-            , checkbox "Sound" sound $ Hooks.raise outputToken <<< SetSound
-            , item "Drawing settings" false OpenDrawSettings
-            , item "Save SGF" (not canSave) SaveSgf
+            , checkbox i18n.sound sound $ Hooks.raise outputToken <<< SetSound
+            , HH.label
+                [ cls "menu-select" ]
+                [ HH.text i18n.language
+                , HH.select
+                    [ HP.id "language"
+                    , HE.onSelectedIndexChange \index ->
+                        for_ (Array.index Language.languages index) $ Hooks.raise outputToken <<< SetLanguage
+                    ]
+                    $ Language.languages <#> \option ->
+                        HH.option [ HP.selected $ option == language ] [ HH.text $ Language.name option ]
+                ]
+            , item i18n.drawingSettings false OpenDrawSettings
+            , item i18n.saveSgf (not canSave) SaveSgf
             ]
     ]
 

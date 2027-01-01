@@ -25,6 +25,7 @@ import Test.Spec (describe, it)
 import Test.Spec.Assertions (shouldEqual)
 import Test.Spec.Reporter.Console (consoleReporter)
 import Test.Spec.Runner.Node (runSpecAndExitProcess)
+import Test.Translations (translationsSpec)
 
 at :: Number -> Maybe Instant
 at = Instant.instant <<< Milliseconds
@@ -77,7 +78,7 @@ summary game =
   }
 
 main :: Effect Unit
-main = runSpecAndExitProcess [ consoleReporter ] $ sgfSpec *> onlineGameSpec *> describe "local game" do
+main = runSpecAndExitProcess [ consoleReporter ] $ sgfSpec *> onlineGameSpec *> translationsSpec *> describe "local game" do
   it "spends time and adds the increment to the player who moved" do
     (summary <$> (newGame >>= play 0 0 2000.0 >>= play 1 0 5000.0)) `shouldEqual`
       Just { points: 4, shown: Nothing, red: Milliseconds 63000.0, black: Milliseconds 62000.0 }

@@ -30,9 +30,9 @@ animation name duration delay timing iterations =
     CSS.forwards
 
 -- | A running clock. It starts running only when the delay is over, and until
--- | then the delay is counted down next to it.
-countdown :: String -> Milliseconds -> Milliseconds -> HH.PlainHTML
-countdown name hold duration
+-- | then the delay is counted down next to it, described by the first parameter.
+countdown :: String -> String -> Milliseconds -> Milliseconds -> HH.PlainHTML
+countdown delayText name hold duration
   | hold <= Milliseconds 0.0 = activeCountdown name hold duration
   | otherwise =
       let
@@ -52,7 +52,7 @@ countdown name hold duration
               switch after "hidden" "visible"
           , HH.div [ classes [ before ] ] [ idleCountdown duration ]
           , HH.div [ classes [ after ] ] [ activeCountdown name hold duration ]
-          , HH.div [ classes [ "clock-delay", before ], HP.title "Delay" ] [ activeCountdown ("delay-" <> name) (Milliseconds 0.0) hold ]
+          , HH.div [ classes [ "clock-delay", before ], HP.title delayText ] [ activeCountdown ("delay-" <> name) (Milliseconds 0.0) hold ]
           ]
 
 -- | The countdown starts running in `hold` milliseconds.

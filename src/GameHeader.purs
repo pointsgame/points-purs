@@ -19,6 +19,7 @@ import Html (cls)
 import Player (Player(..))
 import PlayerDot (playerDot)
 import Render (DrawSettings)
+import Translations (Translations)
 
 type GameHeader =
   { gameId :: String
@@ -37,8 +38,8 @@ type GameHeader =
   }
 
 -- | The clocks, the names and the score of a game.
-gameHeader :: DrawSettings -> GameHeader -> HH.PlainHTML
-gameHeader drawSettings game =
+gameHeader :: Translations -> DrawSettings -> GameHeader -> HH.PlainHTML
+gameHeader i18n drawSettings game =
   let
     -- A running animation keeps its start time when its parameters change, so
     -- each time the clocks are set they need a new name to start over.
@@ -48,7 +49,7 @@ gameHeader drawSettings game =
         clockId = clockName <> "-" <> color
         active = not game.finished && player == Field.nextPlayer game.field
       in
-        HH.div [ cls "clock" ] [ if active then countdown clockId game.timeLeft.delay time else idleCountdown time ]
+        HH.div [ cls "clock" ] [ if active then countdown i18n.delay clockId game.timeLeft.delay time else idleCountdown time ]
     name player text =
       let
         element = case game.winner of

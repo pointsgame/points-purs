@@ -11,7 +11,7 @@ import Data.Array as Array
 import Data.Foldable (elem, foldMap)
 import Data.Int (round)
 import Data.Map as Map
-import Data.Maybe (Maybe(..), isJust, isNothing, maybe)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
 import Data.Newtype (unwrap, wrap)
 import Data.Number.Format (fixed, toStringWith)
 import Data.Ord.Down (Down(..))
@@ -30,6 +30,7 @@ import Message as Message
 import Player (Player(..))
 import PlayerDot (playerDot)
 import Render (DrawSettings)
+import Translations (Translations)
 import UseConfirmation (useConfirmation)
 import UsePreview (Hover, usePreview)
 
@@ -46,7 +47,8 @@ data Output
   | OpenProfile Message.PlayerId
 
 type Input =
-  { activePlayerId :: Maybe Message.PlayerId
+  { i18n :: Translations
+  , activePlayerId :: Maybe Message.PlayerId
   , games :: Message.Games
   , openGames :: Message.OpenGames
   , players :: Message.Players
@@ -65,27 +67,29 @@ sidePanelComponent =
     collapsed /\ collapsedId <- Hooks.useState false
     removal <- useConfirmation
     joining <- useConfirmation
-    let raise = Hooks.raise outputToken
+    let
+      raise = Hooks.raise outputToken
+      { i18n } = input
     previewable <- usePreview raise $ raise HidePreview
     let
       localGame = input.localGame # foldMap \{ config, withAI } ->
         [ confirmableRow
             { kind: "roster-remove"
             , symbol: "×"
-            , prompt: "Delete?"
-            , title: "Delete the local game"
-            , confirmTitle: "Click again to delete the local game"
+            , prompt: i18n.deletePrompt
+            , title: i18n.deleteLocalGame
+            , confirmTitle: i18n.confirmDeleteLocalGame
             }
             (isJust removal.pending)
             (removal.confirm unit $ raise RemoveLocalGame)
-            $ clickableRow input.localGameShown (previewable PreviewLocalGame) [ HH.text $ if withAI then "AI game" else "Local game" ] (configMeta config [])
+            $ clickableRow input.localGameShown (previewable PreviewLocalGame) [ HH.text $ if withAI then i18n.aiGame else i18n.localGame ] (configMeta config [])
             $ raise ContinueLocalGame
         ]
 
       games = Map.toUnfoldableUnordered input.games <#> \(Tuple gameId { redPlayer, blackPlayer, config }) ->
         Tuple gameId $ clickableRow (input.shownGameId == Just gameId) (previewable $ PreviewGame gameId)
           [ HH.text $ Message.displayName redPlayer
-          , HH.span [ cls "roster-separator" ] [ HH.text "vs" ]
+          , HH.span [ cls "roster-separator" ] [ HH.text i18n.versus ]
           , HH.text $ Message.displayName blackPlayer
           ]
           (configMeta config [])
@@ -96,20 +100,22 @@ sidePanelComponent =
         && (isNothing opponentId || opponentId == input.activePlayerId)
 
       -- Only online players are known.
-      opponentName opponentId = maybe "another player" Message.displayName $ Map.lookup opponentId input.players
+      opponentName opponentId = Message.displayName <$> Map.lookup opponentId input.players
 
       openGames = Map.toUnfoldableUnordered input.openGames <#> \(Tuple gameId openGame@{ player, config, opponentId, color }) ->
         let
           order = case unwrap color of
-            Red -> "plays first"
-            Black -> "plays second"
-          title = Message.displayName player <> " " <> order <> foldMap (\id -> "\nOnly " <> opponentName id <> " can join") opponentId
+            Red -> i18n.playsFirst
+            Black -> i18n.playsSecond
+          playerName = Message.displayName player
+          restriction id = maybe i18n.onlyAnotherPlayerCanJoin i18n.onlyPlayerCanJoin $ opponentName id
+          title = order playerName <> foldMap (\id -> "\n" <> restriction id) opponentId
           name =
-            [ HH.text $ Message.displayName player ]
+            [ HH.text playerName ]
               <> foldMap
                 ( \id ->
-                    [ HH.span [ cls "roster-separator" ] [ HH.text "for" ]
-                    , HH.text $ opponentName id
+                    [ HH.span [ cls "roster-separator" ] [ HH.text i18n.for ]
+                    , HH.text $ fromMaybe i18n.forAnotherPlayer $ opponentName id
                     ]
                 )
                 opponentId
@@ -120,9 +126,9 @@ sidePanelComponent =
             confirmableRow
               { kind: "roster-play"
               , symbol: "▸"
-              , prompt: "Play?"
-              , title: "Play with " <> Message.displayName player
-              , confirmTitle: "Click again to play with " <> Message.displayName player
+              , prompt: i18n.playPrompt
+              , title: i18n.playWith playerName
+              , confirmTitle: i18n.confirmPlayWith playerName
               }
               (joining.pending == Just gameId)
               (joining.confirm gameId $ raise $ JoinGame gameId)
@@ -134,18 +140,18 @@ sidePanelComponent =
       [ HH.button
           [ cls "side-panel-toggle"
           , HP.type_ HP.ButtonButton
-          , HP.title $ if collapsed then "Expand" else "Collapse"
+          , HP.title $ if collapsed then i18n.expand else i18n.collapse
           , HPA.expanded $ show $ not collapsed
           , HE.onClick $ const $ Hooks.modify_ collapsedId not
           ]
           [ HH.text $ if collapsed then "»" else "«" ]
       , HH.div
           [ cls "side-panel-content" ]
-          [ section "Games" $ localGame <>
+          [ section i18n.games $ localGame <>
               -- With the keys the cursor leaves a row when it moves or disappears.
               [ HK.div_ games ]
-          , section "Open games" openGames
-          , section "Players" $ playerRows input.shownPlayerId input.players (raise <<< OpenProfile)
+          , section i18n.openGames openGames
+          , section i18n.players $ playerRows i18n input.shownPlayerId input.players (raise <<< OpenProfile)
           ]
       ]
 
@@ -201,21 +207,21 @@ highVolatilityThreshold :: Number
 highVolatilityThreshold = 0.06
 
 -- | Players with an uncertain rating go last.
-playerRows :: forall w i. Maybe Message.PlayerId -> Message.Players -> (Message.PlayerId -> i) -> Array (HH.HTML w i)
-playerRows shownPlayerId players onOpen =
+playerRows :: forall w i. Translations -> Maybe Message.PlayerId -> Message.Players -> (Message.PlayerId -> i) -> Array (HH.HTML w i)
+playerRows i18n shownPlayerId players onOpen =
   let
     sorted = Array.sortBy (comparing (Down <<< _.rating <<< snd)) $ Map.toUnfoldableUnordered players
     { yes: uncertain, no: certain } = Array.partition (\(Tuple _ player) -> player.volatility >= highVolatilityThreshold) sorted
-    format digits = toStringWith $ fixed digits
+    formatNumber digits = toStringWith $ fixed digits
     render element (Tuple playerId player) =
       HH.button
         [ cls "roster-row"
         , HP.type_ HP.ButtonButton
-        , HP.title $ "Rating: " <> format 2 player.rating
-            <> "\nDeviation: "
-            <> format 2 player.deviation
-            <> "\nVolatility: "
-            <> format 5 player.volatility
+        , HP.title $ i18n.ratingHint
+            { rating: formatNumber 2 player.rating
+            , deviation: formatNumber 2 player.deviation
+            , volatility: formatNumber 5 player.volatility
+            }
         , HP.attr (wrap "aria-current") $ show $ shownPlayerId == Just playerId
         , HE.onClick $ const $ onOpen playerId
         ]

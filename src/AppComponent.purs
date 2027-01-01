@@ -15,7 +15,7 @@ import Data.Foldable (foldMap, for_, traverse_)
 import Data.List.NonEmpty (NonEmptyList)
 import Data.List.NonEmpty as NonEmptyList
 import Data.Map as Map
-import Data.Maybe (Maybe(..), isJust, isNothing, maybe)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
 import Data.Newtype (unwrap, wrap)
 import Data.Tuple (Tuple(..))
 import Data.Tuple.Nested ((/\))
@@ -38,6 +38,8 @@ import Halogen.Subscription as HS
 import History as History
 import HistoryBar (historyBar)
 import Html (cls)
+import Language (Language)
+import Language as Language
 import LocalGame (LocalGame, PersistentLocalGame)
 import LocalGame as LocalGame
 import MenuComponent as Menu
@@ -55,6 +57,7 @@ import Route (Route)
 import Route as Route
 import Sgf as Sgf
 import SidePanelComponent as SidePanel
+import Translations (Translations)
 import Type.Proxy (Proxy(..))
 import UseAI (useAI)
 import UseConfirmation (useConfirmation)
@@ -149,19 +152,19 @@ modifyOnlineGame gameId f = case _ of
   other -> other
 
 -- | Who can play a local game.
-aiPlayers :: Array { player :: Maybe Player, text :: String }
-aiPlayers =
-  [ { player: Nothing, text: "Two players" }
-  , { player: Just Red, text: "AI plays first" }
-  , { player: Just Black, text: "AI plays second" }
+aiPlayers :: Translations -> Array { player :: Maybe Player, text :: String }
+aiPlayers i18n =
+  [ { player: Nothing, text: i18n.twoPlayers }
+  , { player: Just Red, text: i18n.aiPlaysFirst }
+  , { player: Just Black, text: i18n.aiPlaysSecond }
   ]
 
 -- | The name of a side in a local game where the AI might play for one of them.
-localPlayerName :: Maybe Player -> Player -> String
-localPlayerName aiPlayer player = case aiPlayer of
-  Just player' | player' == player -> "🤖 AI"
-  Just _ -> "You"
-  Nothing -> if player == Red then "Player 1" else "Player 2"
+localPlayerName :: Translations -> Maybe Player -> Player -> String
+localPlayerName i18n aiPlayer player = case aiPlayer of
+  Just player' | player' == player -> "🤖 " <> i18n.ai
+  Just _ -> i18n.you
+  Nothing -> if player == Red then i18n.player1 else i18n.player2
 
 drawSettingsKey :: String
 drawSettingsKey = "draw-settings"
@@ -171,6 +174,9 @@ darkColorsKey = "dark-colors"
 
 soundKey :: String
 soundKey = "sound"
+
+languageKey :: String
+languageKey = "language"
 
 localGameKey :: String
 localGameKey = "local-game"
@@ -196,8 +202,9 @@ _drawSettings = Proxy
 _nickname :: Proxy "nickname"
 _nickname = Proxy
 
-appComponent :: forall m. MonadAff m => H.Component Query Input Message.Request m
-appComponent =
+-- | The given language is used until another one is chosen.
+appComponent :: forall m. MonadAff m => Language -> H.Component Query Input Message.Request m
+appComponent defaultLanguage =
   Hooks.component \{ queryToken, outputToken } input -> Hooks.do
     activePlayerId /\ activePlayerIdId <- Hooks.useState input.playerId
     openGames /\ openGamesId <- Hooks.useState input.openGames
@@ -207,6 +214,7 @@ appComponent =
     savedDrawSettings /\ drawSettingsId <- UsePersistentState.usePersistentState drawSettingsKey defaultDrawSettings
     darkColors /\ darkColorsId <- UsePersistentState.usePersistentState darkColorsKey defaultDarkColors
     sound /\ soundId <- UsePersistentState.usePersistentState soundKey true
+    chosenLanguage /\ chosenLanguageId <- UsePersistentState.usePersistentState languageKey (Nothing :: Maybe Language)
     dark <- useDarkTheme
     savedLocalGame /\ savedLocalGameId <- UsePersistentState.usePersistentState localGameKey (Nothing :: Maybe PersistentLocalGame)
     screen /\ screenId <- Hooks.useState HomeScreen
@@ -217,6 +225,14 @@ appComponent =
     -- The game where resigning is waiting for a confirmation.
     resignation <- useConfirmation
     preview /\ previewId <- Hooks.useState (Nothing :: Maybe Preview)
+
+    let
+      language = fromMaybe defaultLanguage chosenLanguage
+      i18n = Language.translations language
+
+    Hooks.captures { language } Hooks.useTickEffect do
+      liftEffect $ Language.setDocumentLanguage language
+      pure Nothing
 
     let
       moveSound = do
@@ -587,7 +603,7 @@ appComponent =
 
       drawSettings = if dark then withColors darkColors savedDrawSettings else savedDrawSettings
 
-      header = map (HH.fromPlainHTML <<< gameHeader drawSettings) case screen of
+      header = map (HH.fromPlainHTML <<< gameHeader i18n drawSettings) case screen of
         OnlineGameScreen game ->
           [ { gameId: game.gameId
             , redName: Message.displayName game.redPlayer
@@ -603,8 +619,8 @@ appComponent =
           ]
         LocalGameScreen game ->
           [ { gameId: "local"
-            , redName: localPlayerName game.ai Red
-            , blackName: localPlayerName game.ai Black
+            , redName: localPlayerName i18n game.ai Red
+            , blackName: localPlayerName i18n game.ai Black
             , puttingTime: game.puttingTime
             , timeLeft: game.timeLeft
             , finished: isJust game.result
@@ -632,7 +648,7 @@ appComponent =
               , HP.disabled $ not connected
               , HE.onClick \_ -> resignation.confirm game.gameId $ send $ Message.ResignRequest game.gameId
               ]
-              [ HH.text "Resign" ]
+              [ HH.text i18n.resign ]
           , HH.button
               [ cls $ "btn btn-small" <> drawClass
               , HP.type_ HP.ButtonButton
@@ -641,7 +657,7 @@ appComponent =
                   when isMyOffer $ Hooks.modify_ screenId $ modifyOnlineGame game.gameId _ { drawOffer = Nothing }
                   send $ Message.DrawRequest game.gameId
               ]
-              [ HH.text "Draw" ]
+              [ HH.text i18n.draw ]
           ]
 
       gameActions = case screen of
@@ -651,11 +667,11 @@ appComponent =
           [ HH.select
               [ HP.id "ai-player"
               , cls "ai-player"
-              , HPA.label "Who plays"
-              , HP.title "Who plays"
-              , HE.onSelectedIndexChange \index -> for_ (Array.index aiPlayers index) \{ player } -> changeAIPlayer player
+              , HPA.label i18n.whoPlays
+              , HP.title i18n.whoPlays
+              , HE.onSelectedIndexChange \index -> for_ (Array.index (aiPlayers i18n) index) \{ player } -> changeAIPlayer player
               ]
-              $ aiPlayers <#> \{ player, text } -> HH.option [ HP.selected $ player == game.ai ] [ HH.text text ]
+              $ aiPlayers i18n <#> \{ player, text } -> HH.option [ HP.selected $ player == game.ai ] [ HH.text text ]
           ]
         _ -> []
 
@@ -672,6 +688,7 @@ appComponent =
         Menu.OpenDrawSettings -> navigate Route.DrawSettings
         Menu.SaveSgf -> saveSgf
         Menu.SetSound enabled -> UsePersistentState.put soundKey soundId enabled
+        Menu.SetLanguage newLanguage -> UsePersistentState.put languageKey chosenLanguageId $ Just newLanguage
 
       handleSidePanel = case _ of
         SidePanel.WatchGame gameId -> when (Just gameId /= watchingGameId) $ open $ Route.Game gameId
@@ -716,16 +733,16 @@ appComponent =
         HH.button
           [ cls "btn btn-small"
           , HP.type_ HP.ButtonButton
-          , HP.title "Drop all later moves and play from this position"
+          , HP.title i18n.continueFromHereHint
           , HPA.disabled $ show $ History.isLatestShown game
           , HE.onClick $ const continueFromShown
           ]
-          [ HH.text "Continue from here" ]
+          [ HH.text i18n.continueFromHere ]
 
       setAvailability availability = Hooks.modify_ nicknamePromptId $ map _ { availability = availability }
 
       nicknamePage { registration, suggestion, availability } =
-        HH.slot _nickname unit Nickname.nicknameComponent { suggestion, availability, connected, canCancel: isJust registration } case _ of
+        HH.slot _nickname unit Nickname.nicknameComponent { i18n, suggestion, availability, connected, canCancel: isJust registration } case _ of
           Nickname.ResetCheck -> setAvailability AvailabilityInit
           Nickname.CheckNickname nickname -> do
             setAvailability $ AvailabilityChecking nickname
@@ -744,7 +761,7 @@ appComponent =
 
       screenContent = case screen of
         OnlineGameScreen game ->
-          board (History.shownFields game) (historyBar (History.progress game) showMove []) (connected && OnlineGame.canPlay activePlayerId game) \pos@(Tuple x y) -> do
+          board (History.shownFields game) (historyBar i18n (History.progress game) showMove []) (connected && OnlineGame.canPlay activePlayerId game) \pos@(Tuple x y) -> do
             now <- liftEffect Now.now
             let player = Field.nextPlayer $ NonEmptyList.head game.fields
             Hooks.put screenId $ OnlineGameScreen game
@@ -754,19 +771,19 @@ appComponent =
               }
             send $ Message.PutPointRequest game.gameId { x, y }
         LocalGameScreen game ->
-          board (History.shownFields game) (historyBar (History.progress game) showMove [ continueButton game ]) (not ai.thinking && LocalGame.canPlay game) \pos ->
+          board (History.shownFields game) (historyBar i18n (History.progress game) showMove [ continueButton game ]) (not ai.thinking && LocalGame.canPlay game) \pos ->
             playLocalGame LocalGame.canPlay pos >>= followStep
         DrawSettingsScreen ->
-          HH.slot _drawSettings unit DrawSettings.drawSettingsComponent { drawSettings: savedDrawSettings, darkColors, dark } \(DrawSettings.UpdateSettings settings) -> do
+          HH.slot _drawSettings unit DrawSettings.drawSettingsComponent { i18n, drawSettings: savedDrawSettings, darkColors, dark } \(DrawSettings.UpdateSettings settings) -> do
             UsePersistentState.put drawSettingsKey drawSettingsId settings.drawSettings
             UsePersistentState.put darkColorsKey darkColorsId settings.darkColors
             navigate Route.Home
-        ProfileScreen profile -> Profile.profilePage drawSettings profile previewable case _ of
+        ProfileScreen profile -> Profile.profilePage i18n drawSettings profile previewable case _ of
           Profile.OpenPage page -> navigate $ Route.Profile profile.playerId page
           Profile.OpenGame gameId -> open $ Route.Game gameId
           Profile.Retry -> loadProfile
         HomeScreen ->
-          HH.slot _createGame unit CreateGame.createGameComponent { activePlayerId, openGames } case _ of
+          HH.slot _createGame unit CreateGame.createGameComponent { i18n, activePlayerId, openGames } case _ of
             CreateGame.CreateGame config color -> send $ Message.CreateRequest config $ wrap color
             CreateGame.StartLocalGame config aiPlayer -> startLocalGame config aiPlayer
             CreateGame.CloseGame gameId -> send $ Message.CloseRequest gameId
@@ -789,15 +806,16 @@ appComponent =
               <>
                 [ HH.div
                     [ cls "top-bar-right" ]
-                    $ (if connected then [] else [ HH.span [ cls "reconnecting" ] [ HH.text "Reconnecting…" ] ])
-                        <> (if registrationExpired then [ HH.span [ cls "reconnecting" ] [ HH.text "Please sign in again" ] ] else [])
+                    $ (if connected then [] else [ HH.span [ cls "reconnecting" ] [ HH.text i18n.reconnecting ] ])
+                        <> (if registrationExpired then [ HH.span [ cls "reconnecting" ] [ HH.text i18n.signInAgain ] ] else [])
                         <> gameActions
-                        <> [ HH.slot _menu unit Menu.menuComponent { player: activePlayer, canSave: isJust $ screenFields screen, sound } handleMenu ]
+                        <> [ HH.slot _menu unit Menu.menuComponent { i18n, language, player: activePlayer, canSave: isJust $ screenFields screen, sound } handleMenu ]
                 ]
       , HH.div
           [ cls "main-content" ]
           [ HH.slot _sidePanel unit SidePanel.sidePanelComponent
-              { activePlayerId
+              { i18n
+              , activePlayerId
               , games
               , openGames
               , players

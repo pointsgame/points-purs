@@ -29,9 +29,10 @@ import Message as Message
 import Player (Player(..))
 import PlayerDot (playerDot)
 import Render (DrawSettings)
+import Translations (Translations)
 import UsePreview (Hover)
 
-foreign import formatDateTime :: Number -> String
+foreign import formatDateTime :: String -> Number -> String
 
 data Loading
   -- | There was no connection to request the page.
@@ -71,18 +72,17 @@ receive content profile
 hasGame :: Message.GameId -> Profile -> Boolean
 hasGame gameId profile = any (any (eq gameId <<< _.gameId) <<< _.games) profile.content
 
-profilePage :: forall w i. DrawSettings -> Profile -> (Message.GameId -> Hover i) -> (Output -> i) -> HH.HTML w i
-profilePage drawSettings profile previewable onOutput = page
+profilePage :: forall w i. Translations -> DrawSettings -> Profile -> (Message.GameId -> Hover i) -> (Output -> i) -> HH.HTML w i
+profilePage i18n drawSettings profile previewable onOutput = page
   [ case profile.content of
-      Nothing -> card "profile" "Player" status
-      Just { player: Nothing } -> card "profile" "Player" [ hint "There is no such player." ]
+      Nothing -> card "profile" i18n.player status
+      Just { player: Nothing } -> card "profile" i18n.player [ hint i18n.noSuchPlayer ]
       Just content@{ player: Just player } -> card "profile" (Message.displayName player) $
         [ HH.p
             [ cls "profile-summary" ]
-            [ HH.text $ "Rating " <> show (round player.rating) <> " ± " <> show (round player.deviation)
+            [ HH.text $ i18n.ratingSummary { rating: round player.rating, deviation: round player.deviation }
                 <> " · "
-                <> show content.gamesCount
-                <> if content.gamesCount == 1 then " game" else " games"
+                <> i18n.gamesCount content.gamesCount
             ]
         ]
           <> gamesList content
@@ -94,18 +94,18 @@ profilePage drawSettings profile previewable onOutput = page
 
   status = case profile.loading of
     Failed ->
-      [ HH.p [ cls "form-error" ] [ HH.text "The games couldn't be loaded." ]
+      [ HH.p [ cls "form-error" ] [ HH.text i18n.gamesNotLoaded ]
       , HH.div
           [ cls "actions" ]
           [ HH.button
               [ cls "btn", HP.type_ HP.ButtonButton, HE.onClick $ const $ onOutput Retry ]
-              [ HH.text "Try again" ]
+              [ HH.text i18n.tryAgain ]
           ]
       ]
-    _ -> [ hint "Loading…" ]
+    _ -> [ hint i18n.loading ]
 
   gamesList { games }
-    | Array.null games = [ hint "There are no finished games here." ]
+    | Array.null games = [ hint i18n.noFinishedGames ]
     | otherwise =
         -- With the keys the cursor leaves a row when it moves.
         [ HK.div
@@ -117,7 +117,7 @@ profilePage drawSettings profile previewable onOutput = page
   gameRow { gameId, game, startTime, result } =
     let
       color = if game.redPlayerId == profile.playerId then Red else Black
-      outcome = resultText color result
+      outcome = resultText i18n color result
       { onEnter, onLeave } = previewable gameId
     in
       Tuple gameId $ HH.button
@@ -138,7 +138,7 @@ profilePage drawSettings profile previewable onOutput = page
         , HH.span [ cls "roster-meta" ] $ configMeta game.config []
         , HH.span
             [ cls "profile-date" ]
-            [ HH.text $ formatDateTime $ unwrap $ Instant.unInstant $ unwrap startTime ]
+            [ HH.text $ formatDateTime i18n.locale $ unwrap $ Instant.unInstant $ unwrap startTime ]
         ]
 
   pager { pagesCount } =
@@ -160,33 +160,33 @@ profilePage drawSettings profile previewable onOutput = page
       if last == 0 && profile.page == 0 then []
       else
         [ HH.nav
-            [ cls "profile-pager", HPA.label "Pages" ]
-            [ button 0 "«" "Latest games"
-            , button (min last $ max 0 $ profile.page - 1) "‹" "Later games"
+            [ cls "profile-pager", HPA.label i18n.pages ]
+            [ button 0 "«" i18n.latestGames
+            , button (min last $ max 0 $ profile.page - 1) "‹" i18n.laterGames
             , HH.span [ cls "history-count" ] [ HH.text $ show (profile.page + 1) <> " / " <> show (last + 1) ]
-            , button (min last $ profile.page + 1) "›" "Earlier games"
-            , button last "»" "Earliest games"
+            , button (min last $ profile.page + 1) "›" i18n.earlierGames
+            , button last "»" i18n.earliestGames
             ]
         ]
 
 -- | The result from the point of view of the player with the given color.
-resultText :: Player -> Message.GameResult -> { class :: String, text :: String, reason :: String }
-resultText color result = case result of
+resultText :: Translations -> Player -> Message.GameResult -> { class :: String, text :: String, reason :: String }
+resultText i18n color result = case result of
   Message.WinGameResult winner reason ->
     let
-      outcome = if unwrap winner == color then { class: "is-won", text: "Won" } else { class: "is-lost", text: "Lost" }
+      outcome = if unwrap winner == color then { class: "is-won", text: i18n.won } else { class: "is-lost", text: i18n.lost }
     in
       { class: outcome.class
       , text: outcome.text
       , reason: case reason of
-          Message.ResignedWinReason -> "by resignation"
-          Message.GroundedWinReason -> "by grounding"
-          Message.TimeOutWinReason -> "on time"
+          Message.ResignedWinReason -> i18n.byResignation
+          Message.GroundedWinReason -> i18n.byGrounding
+          Message.TimeOutWinReason -> i18n.onTime
       }
   Message.DrawGameResult reason ->
     { class: "is-draw"
-    , text: "Draw"
+    , text: i18n.drawn
     , reason: case reason of
-        Message.AgreementDrawReason -> "by agreement"
-        Message.GroundedDrawReason -> "by grounding"
+        Message.AgreementDrawReason -> i18n.byAgreement
+        Message.GroundedDrawReason -> i18n.byGrounding
     }

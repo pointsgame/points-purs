@@ -21,6 +21,7 @@ import Halogen as H
 import Halogen.Aff as HA
 import Halogen.Subscription as HS
 import Halogen.VDom.Driver (runUI)
+import Language as Language
 import Message as Message
 import Route as Route
 import Web.Event.EventTarget as EET
@@ -98,7 +99,8 @@ main = do
                 []
             _ -> pure []
 
-      io <- lift $ runUI appComponent input body
+      language <- H.liftEffect Language.browserLanguage
+      io <- lift $ runUI (appComponent language) input body
 
       -- The game is shown when its message is handled.
       when (isNothing maybeGameId) $ void $ lift $ io.query $ H.mkTell $ OpenRoute initialRoute

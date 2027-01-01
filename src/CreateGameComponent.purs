@@ -27,9 +27,11 @@ import Message as Message
 import Opening as Opening
 import Player (Player(..))
 import Player as Player
+import Translations (Translations)
 
 type Input =
-  { activePlayerId :: Maybe Message.PlayerId
+  { i18n :: Translations
+  , activePlayerId :: Maybe Message.PlayerId
   , openGames :: Message.OpenGames
   }
 
@@ -87,15 +89,18 @@ ranges =
   , increment: { from: 0, to: 60 }
   }
 
-toConfig :: Form -> Either String Message.GameConfig
+-- | The texts depend on the language, which might change while they are shown.
+type Error = Translations -> String
+
+toConfig :: Form -> Either Error Message.GameConfig
 toConfig form = do
-  width <- inRange "Width" ranges.side form.width
-  height <- inRange "Height" ranges.side form.height
-  minutes <- inRange "Minutes" ranges.minutes form.minutes
-  seconds <- inRange "Seconds" ranges.seconds form.seconds
-  increment <- inRange (_.name $ controlTexts form.control) ranges.increment form.increment
+  width <- inRange _.width ranges.side form.width
+  height <- inRange _.height ranges.side form.height
+  minutes <- inRange _.minutes ranges.minutes form.minutes
+  seconds <- inRange _.seconds ranges.seconds form.seconds
+  increment <- inRange (_.name <<< controlTexts form.control) ranges.increment form.increment
   unless (Opening.fits form.opening width height)
-    $ Left "This opening needs a board of at least 18x18 with sides differing at most twice"
+    $ Left _.openingDoesNotFit
   pure
     { size: { width, height }
     , time: { total: minutes * 60 + seconds, increment, control: form.control }
@@ -104,24 +109,25 @@ toConfig form = do
   where
   inRange name { from, to } str = case Int.fromString str of
     Just value | value >= from && value <= to -> Right value
-    _ -> Left $ name <> " must be from " <> show from <> " to " <> show to
+    _ -> Left \i18n ->
+      i18n.outOfRange { name: name i18n, from, to }
 
-controlTexts :: Message.TimeControl -> { name :: String, description :: String }
-controlTexts = case _ of
-  Message.Fischer -> { name: "Increment", description: "The time is added to the clock after each move" }
-  Message.Delay -> { name: "Delay", description: "The clock starts running only after this time on each move" }
+controlTexts :: Message.TimeControl -> Translations -> { name :: String, description :: String }
+controlTexts control i18n = case control of
+  Message.Fischer -> { name: i18n.increment, description: i18n.incrementHint }
+  Message.Delay -> { name: i18n.delay, description: i18n.delayHint }
 
 -- | Time is only enforced by the server.
-longEnough :: Message.GameConfig -> Either String Message.GameConfig
+longEnough :: Message.GameConfig -> Either Error Message.GameConfig
 longEnough config
-  | config.time.total < 30 = Left "The total time must be at least 30 seconds"
+  | config.time.total < 30 = Left _.timeTooShort
   | otherwise = Right config
 
-openings :: Array { value :: String, name :: String, opening :: Message.Opening }
-openings =
-  [ { value: "Cross", name: "Cross", opening: Message.Cross }
-  , { value: "TripleCross", name: "Triple cross", opening: Message.TripleCross }
-  , { value: "QuadrupleCross", name: "Quadruple cross", opening: Message.QuadrupleCross }
+openings :: Translations -> Array { value :: String, name :: String, opening :: Message.Opening }
+openings i18n =
+  [ { value: "Cross", name: i18n.cross, opening: Message.Cross }
+  , { value: "TripleCross", name: i18n.tripleCross, opening: Message.TripleCross }
+  , { value: "QuadrupleCross", name: i18n.quadrupleCross, opening: Message.QuadrupleCross }
   ]
 
 controls :: Array Message.TimeControl
@@ -129,11 +135,11 @@ controls = [ Message.Fischer, Message.Delay ]
 
 createGameComponent :: forall query m. MonadAff m => H.Component query Input Output m
 createGameComponent =
-  Hooks.component \{ outputToken } { activePlayerId, openGames } -> Hooks.do
+  Hooks.component \{ outputToken } { i18n, activePlayerId, openGames } -> Hooks.do
     chosenOpponent /\ opponentId <- Hooks.useState (Nothing :: Maybe Opponent)
     humanPlayer /\ humanPlayerId <- Hooks.useState Red
     ownForm /\ formId <- Hooks.useState defaultForm
-    error /\ errorId <- Hooks.useState (Nothing :: Maybe String)
+    error /\ errorId <- Hooks.useState (Nothing :: Maybe Error)
     let
       signedIn = isJust activePlayerId
       -- Playing online isn't possible right away without signing in.
@@ -184,57 +190,57 @@ createGameComponent =
           [ HH.text text ]
 
       action = case opponent, waitingGame of
-        Online, Just waiting -> button "" false "Cancel game" $ Hooks.raise outputToken $ CloseGame $ fst waiting
-        Online, Nothing -> button "btn-primary" (not signedIn) "Create game" $ submit (\config -> CreateGame config humanPlayer) $ toConfig form >>= longEnough
-        AI, _ -> button "btn-primary" false "Start game"
+        Online, Just waiting -> button "" false i18n.cancelGame $ Hooks.raise outputToken $ CloseGame $ fst waiting
+        Online, Nothing -> button "btn-primary" (not signedIn) i18n.createGame $ submit (\config -> CreateGame config humanPlayer) $ toConfig form >>= longEnough
+        AI, _ -> button "btn-primary" false i18n.startGame
           $ submit (\config -> StartLocalGame config $ Just $ Player.nextPlayer humanPlayer)
           $ toConfig form
-        Local, _ -> button "btn-primary" false "Start game" $ submit (\config -> StartLocalGame config Nothing) $ toConfig form
+        Local, _ -> button "btn-primary" false i18n.startGame $ submit (\config -> StartLocalGame config Nothing) $ toConfig form
 
     Hooks.pure $ page
-      [ card "create-game" (if disabled then "Waiting for an opponent…" else "New game") $
-          [ segmented "opponent" "Opponent" false
-              [ { value: Online, text: "Online" }
-              , { value: AI, text: "Against AI" }
-              , { value: Local, text: "On one device" }
+      [ card "create-game" (if disabled then i18n.waitingForOpponent else i18n.newGame) $
+          [ segmented "opponent" i18n.opponent false
+              [ { value: Online, text: i18n.online }
+              , { value: AI, text: i18n.againstAI }
+              , { value: Local, text: i18n.onOneDevice }
               ]
               opponent
               \value -> Hooks.put opponentId (Just value) *> Hooks.put errorId Nothing
-          , row "width" "Board"
-              [ number "width" "Width" ranges.side form.width \val -> _ { width = val }
+          , row "width" i18n.board
+              [ number "width" i18n.width ranges.side form.width \val -> _ { width = val }
               , unit' "×"
-              , number "height" "Height" ranges.side form.height \val -> _ { height = val }
+              , number "height" i18n.height ranges.side form.height \val -> _ { height = val }
               ]
-          , row "opening" "Opening"
+          , row "opening" i18n.opening
               [ HH.select
                   [ HP.id "opening"
                   , HP.disabled disabled
                   , HE.onValueChange \val ->
-                      for_ (Array.find (\{ value } -> value == val) openings) \{ opening } ->
+                      for_ (Array.find (\{ value } -> value == val) $ openings i18n) \{ opening } ->
                         Hooks.modify_ formId _ { opening = opening }
                   ]
-                  $ openings <#> \{ value, name, opening } ->
+                  $ openings i18n <#> \{ value, name, opening } ->
                       HH.option [ HP.value value, HP.selected $ opening == form.opening ] [ HH.text name ]
               ]
-          , row "minutes" "Time"
-              [ number "minutes" "Minutes" ranges.minutes form.minutes \val -> _ { minutes = val }
-              , unit' "min"
-              , number "seconds" "Seconds" ranges.seconds form.seconds \val -> _ { seconds = val }
-              , unit' "s"
+          , row "minutes" i18n.time
+              [ number "minutes" i18n.minutes ranges.minutes form.minutes \val -> _ { minutes = val }
+              , unit' i18n.minutesUnit
+              , number "seconds" i18n.seconds ranges.seconds form.seconds \val -> _ { seconds = val }
+              , unit' i18n.secondsUnit
               ]
-          , row "increment" "Per move"
+          , row "increment" i18n.perMove
               [ HH.select
                   [ HP.id "time-control"
-                  , HPA.label "Time control"
-                  , HP.title $ _.description $ controlTexts form.control
+                  , HPA.label i18n.timeControl
+                  , HP.title $ _.description $ controlTexts form.control i18n
                   , HP.disabled disabled
                   , HE.onSelectedIndexChange \index ->
                       for_ (Array.index controls index) \control -> Hooks.modify_ formId _ { control = control }
                   ]
                   $ controls <#> \control ->
-                      HH.option [ HP.selected $ control == form.control ] [ HH.text $ _.name $ controlTexts control ]
-              , number "increment" (_.name $ controlTexts form.control) ranges.increment form.increment \val -> _ { increment = val }
-              , unit' "s"
+                      HH.option [ HP.selected $ control == form.control ] [ HH.text $ _.name $ controlTexts control i18n ]
+              , number "increment" (_.name $ controlTexts form.control i18n) ranges.increment form.increment \val -> _ { increment = val }
+              , unit' i18n.secondsUnit
               ]
           ]
             <>
@@ -242,10 +248,10 @@ createGameComponent =
                 else
                   [ HH.div
                       [ cls "row" ]
-                      [ HH.span_ [ HH.text "You play" ]
-                      , segmented "human-player" "You play" disabled
-                          [ { value: Red, text: "First" }
-                          , { value: Black, text: "Second" }
+                      [ HH.span_ [ HH.text i18n.youPlay ]
+                      , segmented "human-player" i18n.youPlay disabled
+                          [ { value: Red, text: i18n.first }
+                          , { value: Black, text: i18n.second }
                           ]
                           player
                           $ Hooks.put humanPlayerId
@@ -254,10 +260,10 @@ createGameComponent =
               )
             <>
               [ HH.div [ cls "actions" ] [ action ]
-              , if opponent == Online && not signedIn then HH.p [ cls "form-hint" ] [ HH.text "Sign in from the menu to play online" ]
+              , if opponent == Online && not signedIn then HH.p [ cls "form-hint" ] [ HH.text i18n.signInToPlay ]
                 else HH.text ""
               , case error of
-                  Just message | not disabled -> HH.p [ cls "form-error", HPA.role "alert" ] [ HH.text message ]
+                  Just message | not disabled -> HH.p [ cls "form-error", HPA.role "alert" ] [ HH.text $ message i18n ]
                   _ -> HH.text ""
               ]
       ]

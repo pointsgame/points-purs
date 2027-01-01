@@ -25,6 +25,7 @@ import Halogen.HTML.Properties as HP
 import Halogen.HTML.Properties.ARIA as HPA
 import Halogen.Hooks as Hooks
 import Html (card, cls, page, row)
+import Translations (Translations)
 import Web.UIEvent.KeyboardEvent as KeyboardEvent
 
 -- | What is known about the nickname checked last.
@@ -44,7 +45,8 @@ checkedNickname = case _ of
   AvailabilityTaken nickname -> Just nickname
 
 type Input =
-  { suggestion :: Maybe String
+  { i18n :: Translations
+  , suggestion :: Maybe String
   , availability :: Availability
   , connected :: Boolean
   -- | Whether the player may refuse to choose.
@@ -64,7 +66,7 @@ isValid = Regex.test $ unsafeRegex "^[\\p{Alphabetic}\\p{N}_]{3,32}$" unicode
 
 nicknameComponent :: forall query m. MonadAff m => H.Component query Input Output m
 nicknameComponent =
-  Hooks.component \{ outputToken } { suggestion, availability, connected, canCancel } -> Hooks.do
+  Hooks.component \{ outputToken } { i18n, suggestion, availability, connected, canCancel } -> Hooks.do
     nickname /\ nicknameId <- Hooks.useState $ fromMaybe "" suggestion
     -- The check that starts when typing stops.
     _ /\ checkId <- Hooks.useState (Nothing :: Maybe H.ForkId)
@@ -78,10 +80,10 @@ nicknameComponent =
       canChoose = connected && isAvailable
       status
         | nickname == "" = { class: "", text: "" }
-        | not isValid nickname = { class: "is-taken", text: "Use 3 to 32 letters, digits or underscores" }
-        | isAvailable = { class: "is-available", text: "Available" }
-        | availability == AvailabilityTaken nickname = { class: "is-taken", text: "Not available" }
-        | otherwise = { class: "is-checking", text: "Checking…" }
+        | not isValid nickname = { class: "is-taken", text: i18n.nicknameRules }
+        | isAvailable = { class: "is-available", text: i18n.nicknameAvailable }
+        | availability == AvailabilityTaken nickname = { class: "is-taken", text: i18n.nicknameTaken }
+        | otherwise = { class: "is-checking", text: i18n.nicknameChecking }
 
       handleInput value = do
         Hooks.put nicknameId value
@@ -98,8 +100,8 @@ nicknameComponent =
       choose = when canChoose $ Hooks.raise outputToken $ ChooseNickname nickname
 
     Hooks.pure $ page
-      [ card "choose-nickname" "Choose a nickname" $
-          [ row "nickname" "Nickname"
+      [ card "choose-nickname" i18n.chooseNickname $
+          [ row "nickname" i18n.nickname
               [ HH.input
                   [ HP.id "nickname"
                   , HP.type_ HP.InputText
@@ -112,7 +114,7 @@ nicknameComponent =
                   ]
               ]
           , HH.p [ cls $ "nickname-status " <> status.class, HPA.role "status" ] [ HH.text status.text ]
-          , HH.p [ cls "form-hint" ] [ HH.text "Other players will see it. It can't be changed later." ]
+          , HH.p [ cls "form-hint" ] [ HH.text i18n.nicknameHint ]
           , HH.div
               [ cls "actions" ]
               $
@@ -122,7 +124,7 @@ nicknameComponent =
                         , HP.type_ HP.ButtonButton
                         , HE.onClick $ const $ Hooks.raise outputToken Cancel
                         ]
-                        [ HH.text "Cancel" ]
+                        [ HH.text i18n.cancel ]
                     ]
                   else []
                 )
@@ -133,7 +135,7 @@ nicknameComponent =
                         , HP.disabled $ not canChoose
                         , HE.onClick $ const choose
                         ]
-                        [ HH.text "Continue" ]
+                        [ HH.text i18n.continue ]
                     ]
           ]
       ]
